@@ -57,7 +57,8 @@ def approach(value, target, amount):
     return max(value - amount, target)
 
 
-def step_player(player, dt, settings, platforms=(), x_bounds=None, ceiling_y=None, flat_floor=True):
+def step_player(player, dt, settings, platforms=(), x_bounds=None, ceiling_y=None, flat_floor=True,
+                move_with_ground=False):
     """Advance one player's physics by dt seconds, using their held buttons.
 
     platforms is the level's list (core/level.py). A platform with "solid"
@@ -75,6 +76,13 @@ def step_player(player, dt, settings, platforms=(), x_bounds=None, ceiling_y=Non
     flat_floor: whether the ground strip along the bottom is a floor
     everywhere. Runner levels turn it off: their ground is solid platforms
     with gaps (pits) in it instead.
+
+    move_with_ground: a runner level where the whole world (ground and
+    obstacles) slides left together at player.ground_vx. Then every speed is
+    measured against the world instead of the screen, exactly as if the
+    world stood still and the screen moved: walking means walking speed
+    compared to the ground, standing still carries you left with it, and
+    the left edge of the screen sweeps along and pushes you.
     """
     if x_bounds is None:
         x_bounds = (0.0, settings["world"]["width"])
@@ -82,14 +90,21 @@ def step_player(player, dt, settings, platforms=(), x_bounds=None, ceiling_y=Non
         _fly(player, dt, settings, x_bounds)
         return
     physics = settings["physics"]
-    _update_horizontal_speed(player, dt, physics)
+    # The speed everything is measured against: the moving world's, or the
+    # screen's (0) in every other level.
+    base_vx = player.ground_vx if move_with_ground else 0.0
+    _update_horizontal_speed(player, dt, physics, base_vx)
     _update_vertical_speed(player, dt, physics)
-    _move_and_collide(player, dt, settings, platforms, x_bounds, ceiling_y, flat_floor)
+    _move_and_collide(player, dt, settings, platforms, x_bounds, ceiling_y, flat_floor, base_vx)
     # Remembered so next frame can tell a fresh jump press from a held button.
     player.jump_was_held = player.jump_held
 
 
-def _update_horizontal_speed(player, dt, physics):
+def _update_horizontal_speed(player, dt, physics, base_vx):
+    """Speed up, slow down or skid. All of it is worked out on vx, the speed
+    compared to base_vx (see step_player), and turned back into a speed on
+    the screen at the end."""
+    vx = player.vx - base_vx
     direction = player.input_x  # -1 left, 0 none, 1 right
     if direction != 0:
         # Turn to face the held direction straight away (also mid-skid and
@@ -115,13 +130,13 @@ def _update_horizontal_speed(player, dt, physics):
         # and after jumping off one you keep drifting with it. All speeds
         # here are speeds on the screen, so stepping onto or off a moving
         # obstacle never suddenly changes how fast you're going.
-        target = player.ground_vx
+        target = player.ground_vx - base_vx  # 0 when the whole world moves
         rate = physics["deceleration"] if player.on_ground else physics["air_deceleration"]
-    elif player.vx * direction < 0:
+    elif vx * direction < 0:
         # Pushing against the way we're moving: skid (on the ground).
         target = direction * max_speed
         rate = physics["skid_deceleration"] if player.on_ground else physics["air_acceleration"]
-    elif abs(player.vx) > max_speed:
+    elif abs(vx) > max_speed:
         # Faster than allowed, e.g. run was just released: ease back down to
         # walking speed on the ground; keep the momentum in the air.
         target = direction * max_speed
@@ -131,18 +146,19 @@ def _update_horizontal_speed(player, dt, physics):
         target = direction * max_speed
         if not player.on_ground:
             rate = physics["air_acceleration"] * boost
-        elif abs(player.vx) < walk_speed:
+        elif abs(vx) < walk_speed:
             rate = physics["walk_acceleration"] * boost
         else:
             rate = physics["run_acceleration"] * boost
 
-    player.vx = approach(player.vx, target, rate * dt)
+    vx = approach(vx, target, rate * dt)
+    player.vx = base_vx + vx
 
     if player.on_ground:
         # Remember the top speed for the air: walking speed, or more if we're
         # going faster than that. It stops updating the moment we leave the
         # ground (a jump or walking off a ledge), so it holds the take-off speed.
-        player.air_speed_cap = max(physics["walk_speed"], abs(player.vx))
+        player.air_speed_cap = max(physics["walk_speed"], abs(vx))
 
 
 def _update_vertical_speed(player, dt, physics):
@@ -190,7 +206,7 @@ def _keep_inside(player, width, x_bounds):
     return x
 
 
-def _move_and_collide(player, dt, settings, platforms, x_bounds, ceiling_y, flat_floor):
+def _move_and_collide(player, dt, settings, platforms, x_bounds, ceiling_y, flat_floor, base_vx):
     world = settings["world"]
     width, height = hitbox_size(settings)
     present = [(index, platform) for index, platform in enumerate(platforms) if platform is not None]
@@ -209,23 +225,31 @@ def _move_and_collide(player, dt, settings, platforms, x_bounds, ceiling_y, flat
     # The screen edges (x_bounds) act as walls.
     inside_x = _keep_inside(player, width, x_bounds)
     if inside_x != player.x:
+        pushed_right = inside_x > player.x  # by the left edge
         player.x = inside_x
-        player.vx = 0.0
+        if pushed_right and base_vx != 0:
+            # The whole world moves: the left edge sweeps along it and pushes
+            # you. Only stop moving backwards compared to the world, so
+            # standing still against it just gets you pushed along.
+            player.vx = max(player.vx, base_vx)
+        else:
+            player.vx = 0.0
 
     # Solid platforms, sideways: push the player back out of the side they're on.
     # (Comparing centers instead of using vx also works if the player was put
     # inside one without moving, e.g. a platform placed on top of them.)
-    # Speed is only stopped if the player is moving into the platform. If it
-    # is the platform that moved into them (a runner obstacle pushing them
-    # left), they keep their speed, so they can still run away from it.
+    # Speed is only stopped if the player is moving into the platform
+    # (compared to base_vx, so compared to the world when the whole world
+    # moves). If it is the platform that moved into them (a runner obstacle
+    # pushing them left), they keep their speed, so they can still run away from it.
     for _, platform in solid:
         if _overlaps(player, width, height, platform):
             if player.x + width / 2 < platform["x"] + platform["width"] / 2:
                 player.x = platform["x"] - width  # pushed out to the left
-                player.vx = min(player.vx, 0.0)
+                player.vx = min(player.vx, base_vx)
             else:
                 player.x = platform["x"] + platform["width"]  # pushed out to the right
-                player.vx = max(player.vx, 0.0)
+                player.vx = max(player.vx, base_vx)
 
     player.y += player.vy * dt
 

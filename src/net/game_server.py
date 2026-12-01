@@ -35,7 +35,9 @@ Runner levels (level 2) work differently: the screen stays still and the
 course scrolls past it (scroll_x), so the obstacles slide in from the right,
 speeding up along the course. Players walk freely between the screen's edges
 and the top of the screen is a ceiling. Standing on an obstacle carries you
-along with it. An obstacle can push a player past the left edge; once it has
+along with it. With the level's "world_moves" on, the ground moves too:
+everyone is carried left with the whole world and moves compared to it
+(see step_player's move_with_ground), and the left edge pushes you along. An obstacle can push a player past the left edge; once it has
 pushed them more than halfway off, they drop back in a quarter of the way
 across the screen. Enemies aren't used in runner levels.
 
@@ -336,19 +338,30 @@ class GameServer:
         """Run every in-game player's physics with the keys they are holding,
         then let every enemy's AI react to where the players now are."""
         runner = self.level["mode"] == RUNNER
+        world_moves = runner and self.level["world_moves"]
         ceiling_y = None
         if runner:
             scrolled = self._scroll(dt)
             ceiling_y = 0.0  # the top of the screen
-            # Tell the physics how fast what each player stands on is moving
-            # (see ground_vx in entities/player.py): obstacles move left, the
-            # ground and the middle floor don't. (The middle floor comes after
-            # the obstacles in the list.) In the air, keep the value from what
-            # they jumped or walked off.
             obstacle_speed = scrolled / dt if dt > 0 else 0.0
             obstacle_count = len(self.level["platforms"])
             for player in self.players.values():
-                if player.flying:
+                if world_moves:
+                    # The whole world moves left together, so everyone moves
+                    # with it: on the ground, on an obstacle or in the air.
+                    # Their speed changes by as much as the world's does, so
+                    # their speed compared to the world stays the same (e.g.
+                    # when the world speeds up, or someone respawns standing still).
+                    world_vx = 0.0 if player.flying else -obstacle_speed
+                    player.vx += world_vx - player.ground_vx
+                    player.ground_vx = world_vx
+                # Otherwise only the obstacles move. Tell the physics how fast
+                # what each player stands on is moving (see ground_vx in
+                # entities/player.py): obstacles move left, the ground and the
+                # middle floor don't. (The middle floor comes after the
+                # obstacles in the list.) In the air, keep the value from what
+                # they jumped or walked off.
+                elif player.flying:
                     player.ground_vx = 0.0
                 elif player.standing_on is not None and player.standing_on < obstacle_count:
                     player.ground_vx = -obstacle_speed
@@ -383,7 +396,8 @@ class GameServer:
                 solids = floors_only_by_team[player.team]
             else:
                 solids = platforms_by_team[player.team]
-            step_player(player, dt, physics_settings, solids, ceiling_y=ceiling_y, flat_floor=not runner)
+            step_player(player, dt, physics_settings, solids, ceiling_y=ceiling_y, flat_floor=not runner,
+                        move_with_ground=world_moves)
             if player.standing_on is not None:
                 player.last_platform = player.standing_on
                 # Where along the level (runner levels: the course) they stood.

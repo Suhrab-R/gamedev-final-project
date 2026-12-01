@@ -34,6 +34,11 @@ are placed along the course. A runner level also has:
                apart: blue runs on top of it, red on the ground below. It
                slides away like an obstacle, ending "until" of the way through
                the course (0.72 = 72%); after that both teams share the screen.
+    world_moves  true: the ground and the middle floor slide left with the
+               obstacles, and players move compared to that moving world
+               (standing still carries you left; the left edge of the screen
+               pushes you along). false (the default): only the obstacles
+               move, and players move at speeds on the screen.
 
 Only the host reads the file. It sends the level to every client over TCP, so
 everyone plays the same level even if their own copy of the file differs.
@@ -117,6 +122,7 @@ def clean_level(level):
         cleaned["length"] = level.get("length", RUNNER_DEFAULTS["length"])
         cleaned["scroll"] = dict(RUNNER_DEFAULTS["scroll"], **level.get("scroll", {}))
         cleaned["split"] = dict(RUNNER_DEFAULTS["split"], **level.get("split", {}))
+        cleaned["world_moves"] = bool(level.get("world_moves", False))
     return cleaned
 
 
@@ -135,6 +141,7 @@ def save_level(level, file_name):
         lines += [f'  "length": {json.dumps(level["length"])}',
                   f'  "scroll": {json.dumps(level["scroll"])}',
                   f'  "split": {json.dumps(level["split"])}',
+                  f'  "world_moves": {json.dumps(level["world_moves"])}',
                   f'  "pits": {json_list(level["pits"])}']
     lines += [f'  "platforms": {json_list(level["platforms"])}',
               f'  "enemies": {json_list(level["enemies"])}',
