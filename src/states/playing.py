@@ -5,7 +5,11 @@ host's own computer, over UDP from a client). Every player is drawn where
 the host says they are: on the host that is the server's own data, on a
 client it is the newest snapshot.
 
-The host also gets the level editor (editor/level_editor.py, E to toggle).
+The game begins in the waiting lobby: players practice moving there while
+the others join, until the host presses ENTER to start the first level.
+
+The host also gets the level editor (editor/level_editor.py, E to toggle),
+in the lobby too, e.g. to add practice platforms.
 """
 
 from pyray import *
@@ -75,6 +79,12 @@ class PlayingState(GameState):
         self.game.session.send_input(*self._read_input())
         if self.editor is not None:
             self.editor.update(dt)
+        # Only the host can start the game, and only from the lobby.
+        me = self.game.my_player()
+        if (me is not None and me.is_host and self.game.session.in_lobby
+                and is_key_pressed(KeyboardKey.KEY_ENTER)):
+            error = self.game.session.start_game()
+            self.game.show_notice(error or "Game started!")
         self._play_jump_sounds()
         for player in self.game.session.players.values():
             animation.advance(player, dt)
@@ -224,7 +234,8 @@ class PlayingState(GameState):
         game = self.game
         session = game.session
         who = "You" if session.completed_by_id == session.my_id else f"P{session.completed_by_id}"
-        draw_banner("LEVEL COMPLETE!", f"{who} reached the flag. Back to the start in a moment...",
+        then = "On to the next level..." if session.completed_next else "Back to the start in a moment..."
+        draw_banner("LEVEL COMPLETE!", f"{who} reached the flag. {then}",
                     TEAM_COLORS[session.completed_team], game.screen_width, game.screen_height)
 
     def _draw_players(self):
@@ -273,8 +284,29 @@ class PlayingState(GameState):
             draw_text(f"Hosting on {session.lan_ip}", 20, 84, 20, MUTED_TEXT_COLOR)
         draw_text_centered("A / D to move,  SHIFT to run,  SPACE to jump (hold for higher)",
                            game.screen_width / 2, 20, 20, MUTED_TEXT_COLOR)
-        if me is not None and me.character is not None:
+        if session.in_lobby:
+            self._draw_lobby_panel(me)
+        elif me is not None and me.character is not None:
             self._draw_lives(me)
+
+    def _draw_lobby_panel(self, me):
+        """The lobby's title and who's still joining. The host also sees how
+        to start the game; everyone else is told to wait for the host."""
+        game = self.game
+        players = game.session.players.values()
+        ready = sum(1 for p in players if p.character is not None)
+        choosing = len(players) - ready
+        middle = game.screen_width / 2
+        draw_text_centered("WAITING LOBBY", middle, 70, 44, TEXT_COLOR)
+        status = f"{ready} in the lobby"
+        if choosing > 0:
+            status += f",  {choosing} still choosing a character"
+        draw_text_centered(status, middle, 124, 22, MUTED_TEXT_COLOR)
+        if me is not None and me.is_host:
+            message = "Press ENTER to start the game once everyone has joined"
+        else:
+            message = "Practice your moves while everyone joins. The host will start the game."
+        draw_text_centered(message, middle, 156, 22, TEXT_COLOR)
 
     def _draw_lives(self, me):
         """Our lives in the top-right corner: one small picture of our

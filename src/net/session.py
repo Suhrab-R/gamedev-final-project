@@ -14,9 +14,11 @@ and read the same attributes:
     players            player id -> Player
     enemies            enemy id -> Enemy
     level              platforms, enemies and flag (core/level.py)
-    completed_by_id    id of the player who reached the flag, or None
+    in_lobby           True while everyone waits in the lobby for the host to start
+    completed_by_id   id of the player who reached the flag, or None
     completed_team     that player's team
-    complete_time_left seconds until everyone goes back to the start
+    complete_time_left seconds until everyone goes on to the next level (or back to the start)
+    completed_next     True if a next level follows, False if the level starts over
     camera_y           team -> world y at the top of that team's screen
     scroll_x           how far a runner level's course has scrolled past the screen
     my_id, my_team     None until this computer has a player
@@ -36,9 +38,14 @@ from net.game_server import GameServer, get_lan_ip
 class HostSession:
     """This computer runs the server inside the game, and plays on it."""
 
-    def __init__(self, settings, characters, level_file, port):
-        self.level_file = level_file  # e.g. "level2.json"; the level editor saves to it
-        self.server = GameServer(settings, characters, load_level(level_file), port)
+    def __init__(self, settings, characters, lobby_file, level_files, port):
+        # The level being played, e.g. "lobby.json"; the level editor saves to it.
+        self.level_file = lobby_file
+        # The levels in the order they're played, e.g. ["level1.json", "level2.json"],
+        # and which of them is being played (None while in the lobby).
+        self.level_files = level_files
+        self.level_index = None
+        self.server = GameServer(settings, characters, load_level(lobby_file), port, in_lobby=True)
         self.lan_ip = get_lan_ip()  # shown on screen so others know what to join
         self.address = f"{self.lan_ip}:{port}"
         # The host draws the server's real players directly, no network in between.
@@ -61,6 +68,42 @@ class HostSession:
     @property
     def level(self):
         return self.server.level
+
+    @property
+    def in_lobby(self):
+        return self.server.in_lobby
+
+    def start_game(self):
+        """Leave the lobby: everyone goes to the first level. Returns an error
+        message if the level file can't be loaded (everyone stays in the lobby)."""
+        return self._start_level(0)
+
+    def _start_level(self, index):
+        """Take everyone to level number index in level_files. Returns an
+        error message if its file can't be loaded (nothing changes then)."""
+        file_name = self.level_files[index]
+        try:
+            level = load_level(file_name)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return f"Can't start: data/{file_name} didn't load ({error})"
+        self.level_index = index
+        self.level_file = file_name  # the editor now edits this level
+        # The server needs to know whether a level follows this one, so the
+        # "level complete" banner can say what happens next.
+        self.server.has_next_level = index + 1 < len(self.level_files)
+        self.server.start_level(level)
+        return None
+
+    def _go_to_next_level(self):
+        """Someone finished the level and the banner is over: on to the next level."""
+        error = self._start_level(self.level_index + 1)
+        if error is not None:
+            print(error)
+            self.server.start_level(self.server.level)  # can't go on: play this one again
+
+    @property
+    def completed_next(self):
+        return self.server.has_next_level
 
     @property
     def completed_by_id(self):
@@ -106,6 +149,9 @@ class HostSession:
     def update(self, dt):
         if self.disconnect_reason is None:
             self.server.step(dt)
+            if self.server.level_finished:
+                self.server.level_finished = False
+                self._go_to_next_level()
 
     def send_input(self, input_x, input_y, jump_held, run_held):
         self.server.set_input(self.my_id, input_x, input_y, jump_held, run_held)
@@ -131,9 +177,11 @@ class ClientSession:
         self.has_positions = False  # becomes True with the first snapshot
         # Empty until the host sends its level (right after the welcome).
         self.level = clean_level({})
+        self.in_lobby = True  # the host says otherwise with the level
         self.completed_by_id = None
         self.completed_team = None
         self.complete_time_left = 0.0
+        self.completed_next = False
         self.camera_y = {team: 0.0 for team in TEAMS}
         self.scroll_x = 0.0
 
@@ -158,10 +206,12 @@ class ClientSession:
                 self._apply_roster(message["players"])
             elif kind == protocol.LEVEL:
                 self.level = clean_level(message["level"])
+                self.in_lobby = message.get("lobby", False)
             elif kind == protocol.LEVEL_COMPLETE:
                 self.completed_by_id = message["player"]
                 self.completed_team = message["team"]
                 self.complete_time_left = message["seconds"]
+                self.completed_next = message.get("next", False)
             elif kind == protocol.DISCONNECTED:
                 self.disconnect_reason = message["reason"]
 

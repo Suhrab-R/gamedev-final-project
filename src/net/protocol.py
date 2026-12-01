@@ -12,10 +12,12 @@ object per line ("newline-delimited JSON"):
     welcome            {"id", "team", "token", "udp_port"}   sent once on join
     roster             {"players": [{"id", "team", "character", "is_host", "x", "y"}, ...]}
                        sent whenever someone joins, leaves or picks a character
-    level              {"level": {"platforms", "enemies", "flag"}}   (core/level.py)
-                       sent on join and whenever the host changes the level
-    level_complete     {"player", "team", "seconds"}   a player reached the flag;
-                       everyone goes back to the start after that many seconds
+    level              {"level": {"platforms", "enemies", "flag"}, "lobby"}   (core/level.py)
+                       sent on join and whenever the host changes the level;
+                       lobby is true while everyone waits for the host to start
+    level_complete     {"player", "team", "seconds", "next"}   a player reached the flag;
+                       after that many seconds everyone goes on to the next level
+                       (next true) or back to the start of this one (next false)
 
 UDP (fast, may lose or reorder packets) for data sent every frame, packed as
 compact binary with the struct module:

@@ -82,6 +82,7 @@ class LevelEditor:
         # During Ctrl + drag: (what, index, grab offset x, grab offset y, index of its mirror or None)
         self.moving = None
         self.file_check_left = FILE_CHECK_SECONDS
+        self.watched_file = game.session.level_file
         self.file_time = self._file_time()
 
     # ------------------------------------------------------------------
@@ -478,6 +479,11 @@ class LevelEditor:
         if self.file_check_left > 0:
             return
         self.file_check_left = FILE_CHECK_SECONDS
+        if self.game.session.level_file != self.watched_file:
+            # The game moved on to another level (e.g. out of the lobby): watch its file now.
+            self.watched_file = self.game.session.level_file
+            self.file_time = self._file_time()
+            return
         file_time = self._file_time()
         if file_time == self.file_time:
             return

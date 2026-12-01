@@ -13,9 +13,11 @@ from core.game import Game
 from core.settings import load_characters, load_settings
 from net.session import ClientSession, HostSession
 
-# Which level the game starts on (a file in data/). For now this goes straight
-# to level 2 (the runner); level 1 (the climb) is "level1.json".
-START_LEVEL = "level2.json"
+# Level files in data/. Everyone waits in the lobby (a flat area to practice
+# moving in) until the host presses ENTER. Then the levels are played in this
+# order: when someone reaches a level's flag, everyone goes on to the next one.
+LOBBY_LEVEL = "lobby.json"
+LEVELS = ["level1.json", "level2.json"]
 
 
 def main():
@@ -33,7 +35,7 @@ def main():
 
     if args.host:
         # Only the host reads the level file; it sends the level to everyone else.
-        session = HostSession(settings, characters, START_LEVEL, args.port)
+        session = HostSession(settings, characters, LOBBY_LEVEL, LEVELS, args.port)
     else:
         session = ClientSession(args.server, args.port)
     Game(settings, characters, session).run()

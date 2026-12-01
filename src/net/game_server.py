@@ -20,8 +20,9 @@ the enemies' AI (entities/enemy.py) every frame after moving the players;
 their positions, AI states and kinds go out in the same snapshots. If an
 enemy touches a player, the whole game goes back to the start (every player
 respawns, every enemy resets). If a player reaches the flag, everyone is
-told "level complete" and the game goes back to the start a few seconds
-later.
+told "level complete", and a few seconds later the level is finished:
+HostSession then takes everyone to the next level (or, after the last
+level, the game goes back to the start of it).
 
 Cameras: each team has its own camera, which only moves up and down (the
 level is a vertical climb). It rises to keep the team's highest player in
@@ -42,6 +43,12 @@ Lives: every player starts with player.lives. Respawning (falling below the
 camera, falling down a pit, being knocked off the screen) costs a life; at 0
 the player is out of the level. If everyone is out, the level starts over
 with full lives.
+
+The lobby: the game starts in a waiting lobby (in_lobby, a level like any
+other, data/lobby.json) where players practice moving while everyone joins.
+There, falling doesn't cost a life, and enemies and the flag don't reset
+anyone. When the host starts the game, start_level() takes everyone to the
+first level.
 
 Respawning also makes a player invulnerable for player.respawn_invulnerable_seconds:
 enemies can't touch them, in runner levels they pass through obstacles
@@ -101,8 +108,10 @@ def get_lan_ip():
 
 
 class GameServer:
-    def __init__(self, settings, characters, level, port):
+    def __init__(self, settings, characters, level, port, in_lobby=False):
         self.port = port
+        # True while level is the waiting lobby (see the top of this file).
+        self.in_lobby = in_lobby
         self.settings = settings
         self.valid_characters = {character["id"] for character in characters}
 
@@ -125,6 +134,12 @@ class GameServer:
         # back to the start; None / 0 while the level is being played.
         self.completed_by = None
         self.complete_time_left = 0.0
+        # Set by HostSession: whether another level follows this one.
+        self.has_next_level = False
+        # Becomes True when a level with a next level is finished (someone
+        # reached the flag and the banner is over); HostSession then starts
+        # the next level and sets it back to False.
+        self.level_finished = False
         # Team -> the world y at the top of that team's screen. 0 = looking at
         # the bottom of the level; it goes negative as the camera rises.
         self.camera_y = {team: 0.0 for team in TEAMS}
@@ -213,9 +228,23 @@ class GameServer:
         self.enemies.clear()
         self.enemy_brains.clear()
         self._create_enemies(level["enemies"])
-        data = protocol.encode({"type": protocol.LEVEL, "level": level})
+        data = protocol.encode(self._level_message())
         for connection in self.connections.values():
             connection.send_encoded(data)
+
+    def start_level(self, level):
+        """Leave the lobby (or the last level) and start level from the
+        beginning: everyone back at their spawn point with full lives."""
+        self.in_lobby = False  # before set_level, which tells the clients
+        self.completed_by = None
+        self.complete_time_left = 0.0
+        self.set_level(level)
+        self._reset_to_start()
+        print(f"Starting a {level['mode']} level.")
+
+    def _level_message(self):
+        """The TCP message that gives a client the level, and whether it's the lobby."""
+        return {"type": protocol.LEVEL, "level": self.level, "lobby": self.in_lobby}
 
     def place_player(self, player_id, x, y):
         """Put a player at (x, y), standing still (the level editor's "place me").
@@ -370,13 +399,20 @@ class GameServer:
         for brain in self.enemy_brains:
             brain.update(dt)
 
+        if self.in_lobby:
+            return  # just practice: enemies and the flag don't send anyone back
+
         if self.completed_by is not None:
-            # Someone reached the flag: wait for the banner, then start over.
+            # Someone reached the flag: wait for the banner, then go on to
+            # the next level, or start over if this is the last one.
             # (Enemies can't send anyone back during this time.)
             self.complete_time_left -= dt
             if self.complete_time_left <= 0:
                 self.completed_by = None
-                self._reset_to_start()
+                if self.has_next_level:
+                    self.level_finished = True  # HostSession starts the next level
+                else:
+                    self._reset_to_start()
             return
 
         # An enemy touching any player sends everyone back to the start.
@@ -393,7 +429,8 @@ class GameServer:
             self.completed_by = winner
             self.complete_time_left = LEVEL_COMPLETE_SECONDS
             data = protocol.encode({"type": protocol.LEVEL_COMPLETE, "player": winner.id,
-                                    "team": winner.team, "seconds": LEVEL_COMPLETE_SECONDS})
+                                    "team": winner.team, "seconds": LEVEL_COMPLETE_SECONDS,
+                                    "next": self.has_next_level})
             for connection in self.connections.values():
                 connection.send_encoded(data)
 
@@ -457,6 +494,8 @@ class GameServer:
     def _lose_life(self, player):
         """Take a life from a player who is about to respawn. Returns True if
         they have lives left (so respawn them), False if they're now out."""
+        if self.in_lobby:
+            return True  # practice in the lobby is free
         player.lives = max(0, player.lives - 1)
         if player.lives > 0:
             return True
@@ -671,7 +710,7 @@ class GameServer:
             "token": token,
             "udp_port": self.port,
         })
-        connection.send({"type": protocol.LEVEL, "level": self.level})
+        connection.send(self._level_message())
         self._broadcast_roster()
         print(f"Player {player.id} joined from {connection.address[0]}, team {player.team}.")
 
