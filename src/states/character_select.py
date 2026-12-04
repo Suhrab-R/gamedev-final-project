@@ -9,6 +9,7 @@ shows the character was accepted.
 from pyray import *
 
 from core.state_machine import GameState
+from entities.player import hitbox_size
 from states.playing import PlayingState
 from ui.draw import (
     BACKGROUND_COLOR, MUTED_TEXT_COLOR, TEAM_COLORS, TEXT_COLOR,
@@ -21,9 +22,6 @@ CARD_HEIGHT = 260
 CARD_GAP = 40
 CARD_TOP = 230
 PREVIEW_HEIGHT = 140  # the shape is drawn bigger here than in game
-# Every sprite is scaled up by the same whole number (so pixels stay even and
-# characters keep their real size difference, e.g. Mario shorter than Luigi).
-PREVIEW_SPRITE_SCALE = 4
 
 
 class CharacterSelectState(GameState):
@@ -96,8 +94,8 @@ class CharacterSelectState(GameState):
     def _draw_cards(self, team, screen_width):
         characters = self.game.characters
         # Keep the in-game hitbox's proportions, just scaled up.
-        player = self.game.settings["player"]
-        preview_width = PREVIEW_HEIGHT * player["hitbox_width"] / player["hitbox_height"]
+        width, height = hitbox_size(self.game.settings)
+        preview_width = PREVIEW_HEIGHT * width / height
         total_width = len(characters) * CARD_WIDTH + (len(characters) - 1) * CARD_GAP
         left = (screen_width - total_width) / 2
 
@@ -115,7 +113,7 @@ class CharacterSelectState(GameState):
             preview_x = card_x + (CARD_WIDTH - preview_width) / 2
             preview_y = CARD_TOP + 35
             self.game.draw_player_character(character["id"], preview_x, preview_y, preview_width,
-                                            PREVIEW_HEIGHT, team, sprite_scale=PREVIEW_SPRITE_SCALE)
+                                            PREVIEW_HEIGHT, team)
 
             name_color = TEXT_COLOR if is_selected else MUTED_TEXT_COLOR
             draw_text_centered(character["name"], card_x + CARD_WIDTH / 2,

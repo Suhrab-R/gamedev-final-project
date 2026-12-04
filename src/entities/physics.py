@@ -18,8 +18,7 @@ What makes it feel like NSMBW:
 The numbers live in data/settings.json ("physics"): speeds in pixels per
 second, accelerations in pixels per second squared. They approximate NSMBW's
 per-frame values (the exact internal values aren't published), converted
-with 1 block = 16 game units = 40 px (one 16 px sprite tile at scale 2.5)
-at 60 frames per second.
+with 1 block = 16 game units = 40 px at 60 frames per second.
 
 Only the host runs this (in GameServer); clients just draw the results.
 """
@@ -35,7 +34,7 @@ FLY_FAST_SPEED = 1200
 def _fly(player, dt, settings, x_bounds):
     """Fly mode: move straight where WASD points, through everything."""
     speed = FLY_FAST_SPEED if player.run_held else FLY_SPEED
-    player.vx = player.input_x * speed  # sent to clients for the facing/animation
+    player.vx = player.input_x * speed  # sent to clients in snapshots
     player.vy = 0.0
     if player.input_x != 0:
         player.facing = player.input_x

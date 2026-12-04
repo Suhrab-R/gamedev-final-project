@@ -98,9 +98,9 @@ INPUT_PACKET = struct.Struct("<BIIbbB")  # packet type, player's token, sequence
 # then red.
 SNAPSHOT_HEADER = struct.Struct("<BIBBfff")
 # player id, x, y, facing (1 or -1), jump count, horizontal speed (whole
-# pixels per second; plenty precise for animation), on the ground,
-# invulnerable (just respawned; drawn blinking), lives left. Speed and
-# on-ground are only used to pick the walk animation frame.
+# pixels per second), on the ground, invulnerable (just respawned; drawn
+# blinking), lives left. Speed and on-ground aren't drawn yet; they're there
+# for a walk animation once characters have one.
 SNAPSHOT_PLAYER = struct.Struct("<HffbBh??B")
 # enemy id, x, y, AI state (its index in entities.enemy.STATES), kind (its
 # index in core.level.ENEMY_KINDS).

@@ -14,11 +14,9 @@ in the lobby too, e.g. to add practice platforms.
 
 from pyray import *
 
-from core.level import CHASER, RUNNER, all_platforms, flag_rect, in_view
+from core.level import RUNNER, all_platforms, flag_rect, in_view
 from core.state_machine import GameState
 from editor.level_editor import LevelEditor
-from entities import animation
-from entities.enemy import CHASE
 from entities.player import TEAMS, hitbox_size
 from ui.draw import (
     BACKGROUND_COLOR, MUTED_TEXT_COLOR, TEAM_COLORS, TEXT_COLOR,
@@ -28,8 +26,8 @@ from ui.draw import (
 
 # Show a hint if no positions have arrived after this many seconds.
 NO_DATA_WARNING_SECONDS = 2.0
-# How big the life icons (our character's idle sprite) are, in screen pixels per sprite pixel.
-LIFE_ICON_SCALE = 1.5
+# How big the life icons (small copies of our character) are, compared to the character.
+LIFE_ICON_SCALE = 0.7
 # How fast a player who just respawned (invulnerable) blinks.
 BLINKS_PER_SECOND = 5
 # The progress bar leaves this fraction of the screen empty at each end
@@ -86,8 +84,6 @@ class PlayingState(GameState):
             error = self.game.session.start_game()
             self.game.show_notice(error or "Game started!")
         self._play_jump_sounds()
-        for player in self.game.session.players.values():
-            animation.advance(player, dt)
 
     def _play_jump_sounds(self):
         """Play the jump sound for every player whose jump count changed.
@@ -102,7 +98,7 @@ class PlayingState(GameState):
                 continue
             heard = self.heard_jump_counts.get(player.id)
             if heard is not None and heard != player.jump_count:
-                self.game.assets.play("jump")
+                self.game.assets.play("jump")  # silent until a jump sound is added (core/assets.py)
             # First time we see a player, just remember their count (no sound).
             self.heard_jump_counts[player.id] = player.jump_count
 
@@ -218,17 +214,11 @@ class PlayingState(GameState):
         draw_progress_bar(game.screen_width / 2, margin, game.screen_height - margin, progress_by_team)
 
     def _draw_enemies(self):
-        """Regular Goombas look normal; chasers have marks above their head,
-        and their eyes turn red while they chase someone."""
+        """Every enemy as a square (colored by kind and state, see draw_enemy)."""
         game = self.game
         size = game.settings["enemy"]["size"]
-        scale = game.settings["enemy"]["scale"]  # sprite pixels -> screen pixels, like the players' scale
         for enemy in game.session.enemies.values():
-            if enemy.kind == CHASER:
-                sprite = "chaser_chasing" if enemy.state == CHASE else "chaser"
-            else:
-                sprite = "regular"
-            draw_enemy(enemy, size, game.assets.enemy_texture(sprite), scale)
+            draw_enemy(enemy, size)
 
     def _draw_level_complete(self):
         game = self.game
@@ -242,7 +232,6 @@ class PlayingState(GameState):
         game = self.game
         my_id = game.session.my_id
         width, height = hitbox_size(game.settings)
-        walk_frame_distance = game.settings["animation"]["walk_frame_distance"]
 
         others = []
         me = None
@@ -259,19 +248,14 @@ class PlayingState(GameState):
             others.append(me)
 
         for player in others:
-            frame = animation.frame_name(player, walk_frame_distance)
-            tint = WHITE
-            if player.invulnerable:
-                # Just respawned: blink between solid and faint, 5 times a second.
-                if int(get_time() * BLINKS_PER_SECOND * 2) % 2 == 1:
-                    tint = Color(255, 255, 255, 70)
-            game.draw_player_character(player.character, player.x, player.y,
-                                       width, height, player.team, player.facing, frame=frame, tint=tint)
+            # Just respawned: blink between solid and faint, 5 times a second.
+            faint = player.invulnerable and int(get_time() * BLINKS_PER_SECOND * 2) % 2 == 1
+            game.draw_player_character(player.character, player.x, player.y, width, height, player.team, faint)
 
             label = "YOU" if player.id == my_id else f"P{player.id}"
             if player.is_host:
                 label += " (HOST)"
-            # Team-colored, since sprite characters look the same on both teams.
+            # Team-colored, so it matches the player's team at a glance.
             draw_text_centered(label, player.x + width / 2, player.y - 22, 16, TEAM_COLORS[player.team])
 
     def _draw_hud(self):
@@ -321,13 +305,11 @@ class PlayingState(GameState):
             draw_text_centered("Watching the others until the level starts over",
                                game.screen_width / 2, top + 62, 20, LIGHTGRAY)
             return
-        texture = game.assets.character_texture(me.character, me.team)
         right = game.screen_width - 20
         draw_text("LIVES", right - measure_text("LIVES", 20), 20, 20, TEXT_COLOR)
-        if texture is None:  # no sprite: just the number
-            draw_text(str(me.lives), right - measure_text(str(me.lives), 28), 46, 28, TEAM_COLORS[me.team])
-            return
-        icon_width = texture.width * LIFE_ICON_SCALE
+        width, height = hitbox_size(game.settings)
+        icon_width = width * LIFE_ICON_SCALE
+        icon_height = height * LIFE_ICON_SCALE
         for number in range(me.lives):
             x = right - (number + 1) * (icon_width + 6) + 6
-            draw_texture_ex(texture, Vector2(x, 48), 0, LIFE_ICON_SCALE, WHITE)
+            game.draw_player_character(me.character, x, 48, icon_width, icon_height, me.team)

@@ -1,13 +1,14 @@
 """Colors and drawing helpers used by every screen.
 
-Every character's hitbox is the same width x height upright rectangle.
-Sprite characters are drawn standing on the bottom of that box; placeholder
-shapes are drawn filling it. Either way the look never changes gameplay.
+Every character's hitbox is the same width x height upright rectangle, and
+for now every character is drawn as a team-colored rectangle filling it.
+Enemies are squares filling their hitbox.
 """
 
 from pyray import *
 
-from entities.enemy import CHASE, PATROL
+from core.level import CHASER
+from entities.enemy import CHASE
 from entities.player import TEAM_BLUE, TEAM_RED
 
 BACKGROUND_COLOR = Color(222, 240, 252, 255)  # very light sky blue
@@ -44,50 +45,25 @@ FLAG_POLE_COLOR = Color(90, 90, 100, 255)
 FLAG_COLOR = Color(40, 180, 70, 255)
 FLAG_OUTLINE_COLOR = Color(15, 90, 35, 255)
 
-# An enemy whose sprite failed to load is drawn as a square in its state's color.
-ENEMY_COLORS = {
-    PATROL: Color(230, 41, 55, 255),  # red
-    CHASE: Color(120, 0, 15, 255),  # darker red
-}
+# Enemies are squares: regular ones are brown, chasers purple, and a chaser
+# turns red while it chases someone (so players can see it coming).
+REGULAR_ENEMY_COLOR = Color(150, 95, 55, 255)
+CHASER_COLOR = Color(120, 60, 150, 255)
+CHASING_COLOR = Color(220, 30, 40, 255)
 ENEMY_OUTLINE_COLOR = Color(60, 0, 8, 255)
 
 OUTLINE_THICKNESS = 3.0
 
 
-def draw_character(texture, x, y, width, height, team, facing, sprite_scale, tint=WHITE):
-    """Draw a character in the width x height box at (x, y).
+def draw_character(x, y, width, height, team, faint=False):
+    """Draw a team-colored rectangle filling the width x height box at (x, y).
 
-    texture is the character's sprite for this team, or None for characters
-    without one (and if a sprite failed to load); those get a rectangle.
-    tint colors the sprite (WHITE = as drawn; a lower alpha = see-through).
+    faint draws it see-through (a just-respawned player blinks between the two).
     """
-    if texture is not None:
-        draw_sprite(texture, x, y, width, height, facing, sprite_scale, tint)
-    else:
-        draw_placeholder(x, y, width, height, team)
-
-
-def draw_sprite(texture, x, y, width, height, facing, scale, tint=WHITE):
-    """Draw a sprite scaled up, centered on the box and standing on its bottom.
-
-    The image faces right. A negative source width makes raylib draw it
-    mirrored, so facing left needs no second image.
-    """
-    sprite_width = texture.width * scale
-    sprite_height = texture.height * scale
-    # Whole-pixel position so the scaled-up pixel art stays crisp.
-    left = round(x + width / 2 - sprite_width / 2)
-    top = round(y + height - sprite_height)
-    source = Rectangle(0, 0, texture.width * facing, texture.height)
-    dest = Rectangle(left, top, sprite_width, sprite_height)
-    draw_texture_pro(texture, source, dest, Vector2(0, 0), 0, tint)
-
-
-def draw_placeholder(x, y, width, height, team):
-    """Draw a team-colored rectangle filling the width x height box at (x, y)."""
     box = Rectangle(x, y, width, height)
-    draw_rectangle_rec(box, TEAM_COLORS[team])
-    draw_rectangle_lines_ex(box, OUTLINE_THICKNESS, TEAM_OUTLINE_COLORS[team])
+    alpha = 0.3 if faint else 1.0
+    draw_rectangle_rec(box, color_alpha(TEAM_COLORS[team], alpha))
+    draw_rectangle_lines_ex(box, OUTLINE_THICKNESS, color_alpha(TEAM_OUTLINE_COLORS[team], alpha))
 
 
 def draw_grid(world, view_left, view_top):
@@ -159,14 +135,17 @@ def draw_flag(x, y, width, height):
     draw_triangle_lines(top, bottom, tip, FLAG_OUTLINE_COLOR)
 
 
-def draw_enemy(enemy, size, texture, scale):
-    """Draw an enemy: its sprite standing on the bottom of its size x size
-    box, or, if the sprite failed to load, a square colored by its AI state."""
-    if texture is not None:
-        draw_sprite(texture, enemy.x, enemy.y, size, size, 1, scale)
-        return
+def draw_enemy(enemy, size):
+    """Draw an enemy as a square filling its size x size hitbox, colored by
+    its kind, and red while a chaser is chasing."""
+    if enemy.kind != CHASER:
+        color = REGULAR_ENEMY_COLOR
+    elif enemy.state == CHASE:
+        color = CHASING_COLOR
+    else:
+        color = CHASER_COLOR
     box = Rectangle(enemy.x, enemy.y, size, size)
-    draw_rectangle_rec(box, ENEMY_COLORS[enemy.state])
+    draw_rectangle_rec(box, color)
     draw_rectangle_lines_ex(box, OUTLINE_THICKNESS, ENEMY_OUTLINE_COLOR)
 
 

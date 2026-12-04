@@ -44,13 +44,14 @@ class Game:
         self.notice = ""
         self.notice_time_left = 0.0
 
-    def draw_player_character(self, character_id, x, y, width, height, team, facing=1, sprite_scale=None,
-                              frame="idle", tint=WHITE):
-        """Draw a character (sprite frame or placeholder rectangle) in the box at (x, y)."""
-        if sprite_scale is None:
-            sprite_scale = self.settings["player"]["scale"]
-        texture = self.assets.character_texture(character_id, team, frame)
-        draw_character(texture, x, y, width, height, team, facing, sprite_scale, tint)
+    def draw_player_character(self, character_id, x, y, width, height, team, faint=False):
+        """Draw a character in the width x height box at (x, y).
+
+        Every character is a team-colored rectangle for now, so character_id
+        doesn't change the look yet; it's passed so each character can get its
+        own look later without changing the callers.
+        """
+        draw_character(x, y, width, height, team, faint)
 
     def show_notice(self, text):
         """Show a short message at the bottom of the screen for a few seconds."""
@@ -68,9 +69,8 @@ class Game:
         set_target_fps(self.settings["client"]["fps"])
         init_audio_device()
         set_master_volume(self.settings["audio"]["master_volume"])
-        # Load every texture and sound once, now that the window and audio
-        # device exist (see core/assets.py).
-        self.assets = Assets(self.characters)
+        # Load every sound once, now that the audio device exists (see core/assets.py).
+        self.assets = Assets()
         self.canvas = load_render_texture(self.screen_width, self.screen_height)
         self._apply_canvas_filter()
         self.states.change(CharacterSelectState(self))

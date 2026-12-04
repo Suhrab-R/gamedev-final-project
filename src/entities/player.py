@@ -19,13 +19,11 @@ def other_team(team):
 def hitbox_size(settings):
     """(width, height) of every player's hitbox, in screen pixels.
 
-    settings.json gives the hitbox in sprite pixels (the same units as the
-    sprite images) and one "scale": how many screen pixels each sprite pixel
-    becomes. Multiplying both by the same scale means changing that one
-    number resizes the sprites and the hitbox together.
+    Every character has the same size (settings.json -> player), and is
+    drawn filling exactly this box, so what you see is what collides.
     """
     player = settings["player"]
-    return player["hitbox_width"] * player["scale"], player["hitbox_height"] * player["scale"]
+    return player["width"], player["height"]
 
 
 @dataclass
@@ -36,7 +34,7 @@ class Player:
     x: float = 0.0  # top-left corner of the hitbox
     y: float = 0.0
     is_host: bool = False
-    facing: int = 1  # 1 = facing right, -1 = facing left (flips the sprite)
+    facing: int = 1  # 1 = facing right, -1 = facing left
     # Goes up by 1 every time this player jumps (wrapping 255 -> 0). Sent in
     # snapshots; a screen plays the jump sound when it sees the number change.
     jump_count: int = 0
@@ -53,8 +51,8 @@ class Player:
     last_input_seq: int = 0
 
     # Physics state (see entities/physics.py). The host's server owns it;
-    # vx and on_ground are also sent to clients in snapshots, because the
-    # walk animation needs them (see entities/animation.py).
+    # vx and on_ground are also sent to clients in snapshots (for a walk
+    # animation once characters have one).
     vx: float = 0.0  # pixels per second; positive is right
     on_ground: bool = False
     # Just respawned: obstacles and enemies can't hurt them, and they blink.
@@ -77,10 +75,6 @@ class Player:
     ground_vx: float = 0.0
     flying: bool = False  # the level editor's fly mode (moves freely, no gravity or collisions)
     invulnerable_left: float = 0.0  # seconds of respawn protection left (see GameServer)
-
-    # Drawing only, kept by each screen for itself (never sent): how far this
-    # player has walked since they last stood still, which picks the walk frame.
-    walk_distance: float = 0.0
 
     @property
     def in_play(self):

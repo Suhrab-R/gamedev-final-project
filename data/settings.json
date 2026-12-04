@@ -9,17 +9,12 @@
     "ground_height": 80
   },
   "player": {
-    "scale": 2,
-    "hitbox_width": 13,
-    "hitbox_height": 30,
+    "width": 26,
+    "height": 60,
     "respawn_invulnerable_seconds": 0,
     "lives": 5
   },
-  "animation": {
-    "walk_frame_distance": 18
-  },
   "enemy": {
-    "scale": 1.8,
     "size": 24,
     "patrol_speed": 83,
     "chase_speed": 167,

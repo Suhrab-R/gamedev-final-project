@@ -629,7 +629,7 @@ class GameServer:
     def _send_snapshots(self):
         """Send every in-game player's position, facing, jump count, speed and
         on-ground flag, and every enemy's position and AI state, to every client over UDP."""
-        # vx is sent compared to what they stand on (only the walk animation uses it).
+        # vx is sent compared to what they stand on (for a walk animation later).
         in_game = [(p.id, p.x, p.y, p.facing, p.jump_count, round(p.vx - p.ground_vx), p.on_ground, p.invulnerable,
                     p.lives)
                    for p in self.players.values() if p.character is not None]

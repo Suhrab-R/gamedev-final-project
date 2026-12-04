@@ -1,8 +1,8 @@
 {
   "characters": [
-    { "id": "mario", "name": "Mario", "sprite_folder": "sprites/mario" },
-    { "id": "luigi", "name": "Luigi", "sprite_folder": "sprites/luigi" },
-    { "id": "toad", "name": "Toad", "sprite_folder": "sprites/toad" },
-    { "id": "yoshi", "name": "Yoshi", "sprite_folder": "sprites/yoshi" }
+    { "id": "character_1", "name": "Character 1" },
+    { "id": "character_2", "name": "Character 2" },
+    { "id": "character_3", "name": "Character 3" },
+    { "id": "character_4", "name": "Character 4" }
   ]
 }
