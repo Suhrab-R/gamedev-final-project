@@ -10,25 +10,31 @@ the others join, until the host presses ENTER to start the first level.
 
 The host also gets the level editor (editor/level_editor.py, E to toggle),
 in the lobby too, e.g. to add practice platforms.
+
+ESC asks "Leave the game?" (ENTER to leave, back to the title screen). If
+the host leaves or the connection drops, ENTER goes back to the title screen.
 """
 
 from pyray import *
 
-from core.level import RUNNER, all_platforms, flag_rect, in_view
+from core.level import INFINITE, RUNNER, all_platforms, flag_rect, in_view
 from core.state_machine import GameState
 from editor.level_editor import LevelEditor
+from entities.item import item_size
 from entities.player import TEAMS, hitbox_size
 from ui.draw import (
     BACKGROUND_COLOR, MUTED_TEXT_COLOR, TEAM_COLORS, TEXT_COLOR,
-    draw_banner, draw_disconnected_overlay, draw_enemy, draw_level, draw_progress_bar, draw_runner_progress_bar,
-    draw_text_centered,
+    draw_banner, draw_disconnected_overlay, draw_enemy, draw_infinity, draw_item, draw_level, draw_progress_bar,
+    draw_escape_dots, draw_own_marker, draw_runner_progress_bar, draw_text_centered,
 )
+from ui.animation import PlayerAnimator
+from ui.menu import LeavePrompt
 
 # Show a hint if no positions have arrived after this many seconds.
 NO_DATA_WARNING_SECONDS = 2.0
 # How big the life icons (small copies of our character) are, compared to the character.
 LIFE_ICON_SCALE = 0.7
-# How fast a player who just respawned (invulnerable) blinks.
+# How fast a player who just died (or is protected) blinks.
 BLINKS_PER_SECOND = 5
 # The progress bar leaves this fraction of the screen empty at each end
 # (of its height in climb levels, its width in runner levels).
@@ -70,9 +76,29 @@ class PlayingState(GameState):
         # Only the host can edit the level (it's the one that owns it).
         me = self.game.my_player()
         self.editor = LevelEditor(self.game) if me is not None and me.is_host else None
+        self.leave_prompt = LeavePrompt(self.game.session.is_host)
+        # Which animation frame each player shows (ui/animation.py).
+        self.animator = PlayerAnimator()
 
     def update(self, dt):
         self.time_in_state += dt
+        game = self.game
+        if game.session.disconnect_reason:
+            # The host has gone: ENTER goes back to the title screen.
+            if is_key_pressed(KeyboardKey.KEY_ENTER):
+                game.back_to_title()
+            return
+        # Everyone's animation moves on, whatever this screen's player is doing.
+        in_game = [player for player in game.session.players.values() if player.in_play]
+        self.animator.update(in_game, dt)
+        # ESC: "Leave the game?" While it's open our player stands still and
+        # no other keys do anything.
+        if self.leave_prompt.update():
+            game.back_to_title()
+            return
+        if self.leave_prompt.open:
+            game.session.send_input(0, 0, False, False, False)
+            return
         # Send this frame's keys. The host moves us; we just draw the result.
         self.game.session.send_input(*self._read_input())
         if self.editor is not None:
@@ -103,16 +129,17 @@ class PlayingState(GameState):
             self.heard_jump_counts[player.id] = player.jump_count
 
     def _read_input(self):
-        """Return (input_x, input_y, jump_held, run_held) for the keys held right now.
+        """Return (input_x, input_y, jump_held, run_held, grab_held) for the keys held right now.
 
-        WASD gives the direction (-1, 0 or 1 on each axis), SPACE is jump and
-        either SHIFT is run.
+        WASD gives the direction (-1, 0 or 1 on each axis), SPACE is jump,
+        either SHIFT is run and L is pick up / carry / throw (entities/carry.py).
         """
         input_x, self.last_pressed_x = read_axis(KeyboardKey.KEY_A, KeyboardKey.KEY_D, self.last_pressed_x)
         input_y, self.last_pressed_y = read_axis(KeyboardKey.KEY_W, KeyboardKey.KEY_S, self.last_pressed_y)
         jump_held = is_key_down(KeyboardKey.KEY_SPACE)
         run_held = is_key_down(KeyboardKey.KEY_LEFT_SHIFT) or is_key_down(KeyboardKey.KEY_RIGHT_SHIFT)
-        return input_x, input_y, jump_held, run_held
+        grab_held = is_key_down(KeyboardKey.KEY_L)
+        return input_x, input_y, jump_held, run_held, grab_held
 
     def render(self):
         game = self.game
@@ -137,14 +164,20 @@ class PlayingState(GameState):
             return in_view(item["x"], item["y"], item["width"], item["height"],
                            session.scroll_x, self.camera_y(), game.screen_width, game.screen_height)
         world = game.settings["world"]
-        platforms = [p for p in all_platforms(level, world) if on_screen(p)]
+        # Moving platforms and retracting walls where the host says they are now.
+        platforms = [p for p in all_platforms(level, game.settings, session.level_time, session.wall_raised)
+                     if on_screen(p)]
         decorations = [d for d in level["decorations"] if on_screen(d)]
+        pressed = session.plates_pressed
+        plates = [(plate, index < len(pressed) and pressed[index])
+                  for index, plate in enumerate(level["plates"])]
         draw_level(world, platforms, decorations, flag_area, session.scroll_x,
-                   ground_strip=level["mode"] != RUNNER)
+                   ground_strip=level["mode"] != RUNNER, plates=plates)
         end_mode_2d()
 
         begin_mode_2d(player_camera)
         self._draw_enemies()
+        self._draw_items()
         self._draw_players()
         end_mode_2d()
 
@@ -161,6 +194,7 @@ class PlayingState(GameState):
 
         if session.completed_by_id is not None:
             self._draw_level_complete()
+        self.leave_prompt.draw(game.screen_width, game.screen_height)
 
         if not session.has_positions and self.time_in_state > NO_DATA_WARNING_SECONDS:
             draw_text_centered("Waiting for game data from the host (is UDP blocked by a firewall?)",
@@ -214,16 +248,27 @@ class PlayingState(GameState):
         draw_progress_bar(game.screen_width / 2, margin, game.screen_height - margin, progress_by_team)
 
     def _draw_enemies(self):
-        """Every enemy as a square (colored by kind and state, see draw_enemy)."""
+        """Every enemy, as its kind's picture (see draw_enemy)."""
         game = self.game
         size = game.settings["enemy"]["size"]
         for enemy in game.session.enemies.values():
-            draw_enemy(enemy, size)
+            draw_enemy(enemy, size, game.assets.enemy_texture(enemy.kind), game.assets.chase_alert)
+
+    def _draw_items(self):
+        """Every item, as its kind's shape (items are in the same coordinates as players)."""
+        game = self.game
+        for item in game.session.items.values():
+            if not item.waiting:  # the host's own copies include ones still further along a runner course
+                draw_item(item, *item_size(game.settings, item.kind))
 
     def _draw_level_complete(self):
         game = self.game
         session = game.session
-        who = "You" if session.completed_by_id == session.my_id else f"P{session.completed_by_id}"
+        if session.completed_by_id == session.my_id:
+            who = "You"
+        else:
+            winner = session.players.get(session.completed_by_id)
+            who = winner.name if winner is not None else "Someone"
         then = "On to the next level..." if session.completed_next else "Back to the start in a moment..."
         draw_banner("LEVEL COMPLETE!", f"{who} reached the flag. {then}",
                     TEAM_COLORS[session.completed_team], game.screen_width, game.screen_height)
@@ -248,15 +293,26 @@ class PlayingState(GameState):
             others.append(me)
 
         for player in others:
-            # Just respawned: blink between solid and faint, 5 times a second.
-            faint = player.invulnerable and int(get_time() * BLINKS_PER_SECOND * 2) % 2 == 1
-            game.draw_player_character(player.character, player.x, player.y, width, height, player.team, faint)
+            # Just died (or protected): blink between solid and faint, 5 times a second.
+            faint = player.blinking and int(get_time() * BLINKS_PER_SECOND * 2) % 2 == 1
+            frame, progress, rotation = self.animator.frame_for(player)
+            game.draw_player_character(player.character, player.x, player.y, width, height, player.team, faint,
+                                       player.facing, frame, rotation, progress)
 
-            label = "YOU" if player.id == my_id else f"P{player.id}"
+            label = player.name or f"P{player.id}"
             if player.is_host:
                 label += " (HOST)"
             # Team-colored, so it matches the player's team at a glance.
-            draw_text_centered(label, player.x + width / 2, player.y - 22, 16, TEAM_COLORS[player.team])
+            center_x = player.x + width / 2
+            draw_text_centered(label, center_x, player.y - 22, 16, TEAM_COLORS[player.team])
+            if player.id == my_id:
+                # A small arrow over our own name, pointing down at us, so we
+                # can find ourselves in a crowd.
+                draw_own_marker(center_x, player.y - 28, TEAM_COLORS[player.team])
+                if player.escape_presses_left > 0:
+                    # Someone is carrying us: one dot per SPACE press still
+                    # needed to break free (only drawn on our own screen).
+                    draw_escape_dots(center_x, player.y - 52, player.escape_presses_left)
 
     def _draw_hud(self):
         game = self.game
@@ -265,9 +321,12 @@ class PlayingState(GameState):
         draw_text(f"Players online: {len(session.players)}", 20, 56, 20, TEXT_COLOR)
         me = game.my_player()
         if me is not None and me.is_host:
-            draw_text(f"Hosting on {session.lan_ip}", 20, 84, 20, MUTED_TEXT_COLOR)
-        draw_text_centered("A / D to move,  SHIFT to run,  SPACE to jump (hold for higher)",
+            draw_text(f"Join address: {session.address}  (Ctrl+C to copy)", 20, 84, 20, MUTED_TEXT_COLOR)
+        draw_text_centered("A / D to move,  SHIFT to run,  SPACE to jump (hold for higher),  land on enemies to stomp them",
                            game.screen_width / 2, 20, 20, MUTED_TEXT_COLOR)
+        draw_text_centered("L next to a player or item: pick it up.  Let go of L to throw  "
+                           "(+ W = up,  W + A / D = diagonal,  S = set down)",
+                           game.screen_width / 2, 44, 18, MUTED_TEXT_COLOR)
         if session.in_lobby:
             self._draw_lobby_panel(me)
         elif me is not None and me.character is not None:
@@ -281,16 +340,16 @@ class PlayingState(GameState):
         ready = sum(1 for p in players if p.character is not None)
         choosing = len(players) - ready
         middle = game.screen_width / 2
-        draw_text_centered("WAITING LOBBY", middle, 70, 44, TEXT_COLOR)
+        draw_text_centered("WAITING LOBBY", middle, 82, 44, TEXT_COLOR)
         status = f"{ready} in the lobby"
         if choosing > 0:
             status += f",  {choosing} still choosing a character"
-        draw_text_centered(status, middle, 124, 22, MUTED_TEXT_COLOR)
+        draw_text_centered(status, middle, 136, 22, MUTED_TEXT_COLOR)
         if me is not None and me.is_host:
             message = "Press ENTER to start the game once everyone has joined"
         else:
             message = "Practice your moves while everyone joins. The host will start the game."
-        draw_text_centered(message, middle, 156, 22, TEXT_COLOR)
+        draw_text_centered(message, middle, 168, 22, TEXT_COLOR)
 
     def _draw_lives(self, me):
         """Our lives in the top-right corner: one small picture of our
@@ -310,6 +369,13 @@ class PlayingState(GameState):
         width, height = hitbox_size(game.settings)
         icon_width = width * LIFE_ICON_SCALE
         icon_height = height * LIFE_ICON_SCALE
+        if game.session.level["lives"] == INFINITE:
+            # This level never takes lives: one picture of our character and an infinity sign.
+            sign_width = 44
+            draw_infinity(right - sign_width / 2, 48 + icon_height / 2, sign_width, TEXT_COLOR)
+            game.draw_player_character(me.character, right - sign_width - 8 - icon_width, 48,
+                                       icon_width, icon_height, me.team)
+            return
         for number in range(me.lives):
             x = right - (number + 1) * (icon_width + 6) + 6
             game.draw_player_character(me.character, x, 48, icon_width, icon_height, me.team)

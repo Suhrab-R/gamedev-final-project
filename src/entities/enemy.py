@@ -25,9 +25,11 @@ to the player while speeding up and slowing down like the players' own
 physics (it uses the same approach() helper). Both movements are clamped to
 the platform's ends, so the enemy never walks off.
 
-Touching the enemy (its square overlapping a player's hitbox, in either
-state) sends the whole game back to the start: GameServer respawns every
-player and resets every enemy. Jumping over it is the way past.
+Landing on the enemy from above stomps it, like in Mario: it's gone until
+the level starts over and the player bounces off (GameServer._stomp_enemies).
+Touching it any other way (its square overlapping a player's hitbox, in
+either state) sends the whole game back to the start: GameServer respawns
+every player and brings every enemy back. Jumping over it or onto it is the way past.
 
 Only the host runs this (GameServer). Clients just draw each enemy where the
 host's snapshots say it is (a chaser's eyes turn red while it chases).
@@ -38,7 +40,7 @@ from dataclasses import dataclass
 from core.level import CHASER
 from core.state_machine import StateMachine
 from entities.physics import approach
-from entities.player import hitbox_size
+from entities.player import collision_box, hitbox_size
 
 PATROL = "patrol"
 CHASE = "chase"
@@ -177,7 +179,24 @@ class EnemyBrain:
         return hitbox_size(self.settings)[0]
 
     def update(self, dt):
+        self._follow_size_setting()
         self.machine.update(dt)
+
+    def _follow_size_setting(self):
+        """Keep the enemy's size equal to settings.json's enemy size, still
+        standing on its platform, so changing the size and pressing F5 takes
+        effect straight away (otherwise it keeps the size it started the
+        level with, and is drawn floating above or sunk into its platform)."""
+        enemy = self.enemy
+        size = self.tuning["size"]
+        if enemy.size == size:
+            return
+        center_x = enemy.x + enemy.size / 2  # grow/shrink around its middle
+        enemy.size = size
+        left_end = self.platform["x"]
+        right_end = self.platform["x"] + self.platform["width"] - size
+        enemy.x = min(max(center_x - size / 2, left_end), right_end)
+        enemy.y = self.platform["y"] - size
 
     def move(self, dt):
         """Move by vx, stopping at the platform's ends.
@@ -211,12 +230,14 @@ class EnemyBrain:
         """An in-game player whose hitbox overlaps the enemy's square, or None.
         Players who just respawned (invulnerable) don't count."""
         enemy = self.enemy
-        width, height = hitbox_size(self.settings)
+        width, _ = hitbox_size(self.settings)
         for player in self.players.values():
             if not player.in_play or player.invulnerable:
                 continue
+            # The player's box right now (a thrown player is a smaller ball, see entities/player.py).
+            top, height = collision_box(player, self.settings)
             if (player.x < enemy.x + enemy.size and player.x + width > enemy.x
-                    and player.y < enemy.y + enemy.size and player.y + height > enemy.y):
+                    and top < enemy.y + enemy.size and top + height > enemy.y):
                 return player
         return None
 

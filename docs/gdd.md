@@ -13,13 +13,13 @@ Have not thought of game name yet
 ## Description
 
 **Description:**
-Temp is a 2D local-network multiplayer game built with raylib (Python bindings), with plans to be played together live with the whole class. Every connected classmate's laptop joins over the same Wi-Fi/LAN, with one laptop acting as host/server, and players are randomly split into two teams. The teams then race and fight through three back-to-back stages:
+Temp is a 2D local-network multiplayer game built with raylib (Python bindings). Every connected classmate's laptop joins over the same Wi-Fi/LAN, with one laptop acting as host/server, and players are randomly split into two teams. The teams then race and fight through three back-to-back stages:
 
 1. **Vertical platformer race** — both teams climb a shared tower, separated at first by a center wall that ends partway through to allow teams to sabotage, solving switch/button puzzles together to make progress.
 2. **Endless-runner sprint** — a Jetpack Joyride-style dodge run in separated lanes that also ends partway through, putting all players in one big playspace.
 3. **Boss gauntlet** — each team fights its own mini-boss in a separate arena, then the walls drop and both teams face one shared final boss, free to cooperate or sabotage each other.
 
-Whichever team wins 2 of the 3 stages wins the match. The whole thing is scoped to run inside a single class period, with a player count that can scale up or down depending on how many classmates want to play.
+Whichever team wins 2 of the 3 stages wins the match. The game is scoped to run for ~10 minutes, with a player count that can scale up or down depending on how many people want to play.
 
 ## Core Gameplay Loop
 
@@ -29,11 +29,11 @@ Whichever team wins 2 of the 3 stages wins the match. The whole thing is scoped 
 2. **Stage 1 (Platformer Race):** both teams climb their half of the tower divided by a center wall, using switches/buttons to open paths, until the separation wall ends and allows players to reach each other; the first team to get 2+ living members to the top wins the stage.
 3. **Stage 2 (Endless Runner):** teams run in separate lanes, dodging obstacles at increasing speed, until the separation wall ends; whichever team gets 1 living member to the finish line first wins the stage.
 4. **Stage 3 (Boss Gauntlet):** each team fights its own mini-boss in a separate arena; once both mini-bosses are down (or a timer forces it), the arena opens into one shared final boss, and teams can cooperate or sabotage each other to win it. Team with more players alive wins.
-5. Whichever team won 2 of the 3 stages is declared the match winner; results show on a scoreboard, and (time-permitting) the class can reshuffle teams and play again.
+5. Whichever team won 2 of the 3 stages is declared the match winner; results show on a scoreboard
 
 ### Primary Mechanics
 
-- Move (left/right), jump and duck
+- Move (left/right), jump
 - Pick up and throw items and players (think *New Super Mario Bros. Wii*)
 - Interact with switches/buttons/levers to open paths for your team
 - Fall/die → lose a life
@@ -91,11 +91,11 @@ Local-network multiplayer, team-competitive action-platformer, structured as a 3
 
 ### Target Audience (Bartle's Taxonomy)
 
-The main audience is the class during the presentation of the game, but in Bartle's terms the design leans hardest on **Achievers** (each stage is a concrete goal — reach the top, reach the finish line, beat the boss) and **Griefers** (the sabotage window and team-vs-team framing give players a direct way to compete with each other, not just the level).
+The main audience is people who enjoy local competitive party games, but in Bartle's terms the design leans hardest on **Achievers** (each stage is a concrete goal — reach the top, reach the finish line, beat the boss) and **Griefers** (the sabotage window and team-vs-team framing give players a direct way to compete with each other, not just the level).
 
 ### Progression Over Time
 
-This is a single-session, single-match game with no persistent meta-progression (no unlocks, no save file) — built to be explained and played once, live, in one class period. Within a match, difficulty escalates stage to stage: Stage 1 is deliberately slower and puzzle-focused, Stage 2 speeds up progressively, and Stage 3 is the highest-intensity boss spectacle. If time allows, the class could reshuffle teams and replay.
+This is a single-session, single-match game with no persistent meta-progression (no unlocks, no save file), other than progression through the 3 stages. Within a match, difficulty escalates stage to stage: Stage 1 is deliberately slower and puzzle-focused, Stage 2 speeds up progressively, and Stage 3 is the highest-intensity boss spectacle.
 
 ### Themes
 
@@ -104,8 +104,8 @@ Still to be decided.
 ### Platform & Tools
 
 - **Engine/library:** raylib, via a Python binding.
-- **Expected scale:** ~13 concurrent players.
-- **Networking:** LAN-based client-server over university Wi-Fi — host laptop as server, student laptops as clients. At ~13 players, a lightweight custom protocol over Python's `socket` module is more practical than a general-purpose networking library: UDP for frequent state (position, input, sent at a fixed tick rate like 20 Hz rather than every frame), TCP (or a small reliable layer on top of UDP) for one-off events that can't be dropped — switch triggers, scoring, stage transitions.
+- **Expected scale:** ~4+ concurrent players.
+- **Networking:** LAN-based client-server over university Wi-Fi — host laptop as server, student laptops as clients. A lightweight custom protocol over Python's `socket` module is more practical than a general-purpose networking library: UDP for frequent state (position, input, sent at a fixed tick rate like 20 Hz rather than every frame), TCP (or a small reliable layer on top of UDP) for one-off events that can't be dropped — switch triggers, scoring, stage transitions.
 - **Platform:** desktop (Windows/macOS/Linux, whatever the classroom laptops run).
 - **Input:** each connected player uses their own laptop's keyboard, sent to the host over the network.
 

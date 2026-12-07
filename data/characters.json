@@ -1,8 +1,8 @@
 {
   "characters": [
-    { "id": "character_1", "name": "Character 1" },
-    { "id": "character_2", "name": "Character 2" },
-    { "id": "character_3", "name": "Character 3" },
-    { "id": "character_4", "name": "Character 4" }
+    { "id": "knight", "name": "Knight" },
+    { "id": "ninja", "name": "Ninja" },
+    { "id": "robot", "name": "Robot" },
+    { "id": "wizard", "name": "Wizard" }
   ]
 }

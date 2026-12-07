@@ -3,6 +3,11 @@
 Game owns the window, the session (hosting or joining, see net/session.py)
 and the state machine that decides which screen is active.
 
+The game opens on the title screen with no session. Picking HOST there
+(host_game) or joining from the join screen (join_game) starts one; leaving
+the game (back_to_title) closes it again, so a player can go back and host
+or join another game without restarting.
+
 Screen size: the game is always drawn onto a fixed-size "canvas" of
 world.width x world.height pixels (an off-screen RenderTexture), and that
 canvas is then stretched to fit the real window. So every position in the
@@ -15,10 +20,12 @@ from pyray import *
 from core.assets import Assets
 from core.settings import reload_settings
 from core.state_machine import StateMachine
-from states.character_select import CharacterSelectState
-from ui.draw import draw_character, draw_notice
+from net.session import ClientSession, HostSession
+from states.join import JoinState
+from states.title import GAME_NAME, TitleState
+from ui.draw import draw_character, draw_character_frame, draw_notice
+from ui.menu import ctrl_held
 
-WINDOW_TITLE = "Final Project"
 NOTICE_SECONDS = 2.5  # how long the "settings reloaded" message stays up
 # If the window's shape differs from the canvas's by less than this (1%), the
 # canvas is stretched to fill it exactly instead of getting black bars; a
@@ -27,10 +34,21 @@ MAX_INVISIBLE_STRETCH = 0.01
 
 
 class Game:
-    def __init__(self, settings, characters, session):
+    def __init__(self, settings, characters, port, can_host, lobby_level, levels, join_address=""):
+        """port: the port to host on, and to join when an address has no port.
+        can_host: whether the title screen offers HOST (the game was started with --host).
+        lobby_level, levels: the level files a hosted game plays (see main.py).
+        join_address: what the join screen's address box starts with (--server)."""
         self.settings = settings
         self.characters = characters
-        self.session = session
+        self.port = port
+        self.can_host = can_host
+        self.lobby_level = lobby_level
+        self.levels = levels
+        self.join_address = join_address  # the join screen keeps this up to date with what's typed
+        self.player_name = ""  # the last name typed, so the name box starts with it next time
+        self.session = None  # set by host_game() or join_game(); None on the title and join screens
+        self._quit = False  # set by quit(): the main loop ends after this frame
         # The canvas size (see the top of this file). Everything is drawn in
         # these units, whatever size the real window is. It's fixed once the
         # game starts, so editing world width/height needs a restart.
@@ -44,14 +62,23 @@ class Game:
         self.notice = ""
         self.notice_time_left = 0.0
 
-    def draw_player_character(self, character_id, x, y, width, height, team, faint=False):
-        """Draw a character in the width x height box at (x, y).
+    def draw_player_character(self, character_id, x, y, width, height, team, faint=False, facing=1,
+                              frame="idle", rotation=0.0, progress=0.0):
+        """Draw a character's sprite, in its team's colors, standing in the
+        width x height box at (x, y), facing right (1) or left (-1), showing
+        one frame of its animation (see ui/animation.py; "idle" by default;
+        progress picks the picture within a cycle like "run").
 
-        Every character is a team-colored rectangle for now, so character_id
-        doesn't change the look yet; it's passed so each character can get its
-        own look later without changing the callers.
+        faint draws it see-through (a just-respawned player blinks between the
+        two). A character whose pictures are missing is drawn as a
+        team-colored rectangle instead.
         """
-        draw_character(x, y, width, height, team, faint)
+        frames = self.assets.character_frames_for(character_id, team)
+        if frames is None:
+            draw_character(x, y, width, height, team, faint)
+            return
+        tint = color_alpha(WHITE, 0.3 if faint else 1.0)
+        draw_character_frame(frames, frame, x, y, width, height, facing, tint, rotation, progress)
 
     def show_notice(self, text):
         """Show a short message at the bottom of the screen for a few seconds."""
@@ -60,33 +87,79 @@ class Game:
 
     def my_player(self):
         """This computer's own Player, or None until it has one."""
+        if self.session is None:
+            return None
         return self.session.players.get(self.session.my_id)
+
+    # ------------------------------------------------------------------
+    # Hosting, joining and leaving (called by the screens)
+    # ------------------------------------------------------------------
+
+    def host_game(self):
+        """Start hosting on self.port. Returns None if it worked, or a message
+        saying why not (e.g. the port is already in use)."""
+        session = HostSession(self.settings, self.characters, self.lobby_level, self.levels, self.port)
+        if session.disconnect_reason:
+            session.close()
+            return session.disconnect_reason
+        self.session = session
+        return None
+
+    def join_game(self, address, port):
+        """Start joining the host at address:port. Connecting happens in the
+        background; the character select screen waits for it."""
+        self.session = ClientSession(address, port)
+
+    def back_to_title(self, message=None):
+        """Leave any game (for the host this ends it for everyone) and go to the title screen."""
+        self._close_session()
+        self.states.change(TitleState(self, message))
+
+    def back_to_join(self, error):
+        """Joining didn't work: back to the join screen, saying why."""
+        self._close_session()
+        self.states.change(JoinState(self, error))
+
+    def quit(self):
+        """Close the game at the end of this frame."""
+        self._quit = True
+
+    def _close_session(self):
+        if self.session is not None:
+            self.session.close()
+            self.session = None
 
     def run(self):
         set_config_flags(ConfigFlags.FLAG_WINDOW_RESIZABLE)
-        init_window(self.screen_width, self.screen_height, WINDOW_TITLE)
+        init_window(self.screen_width, self.screen_height, GAME_NAME)
+        # By default raylib closes the window when ESC is pressed. ESC means
+        # "back" in this game instead (the title screen uses it to quit).
+        set_exit_key(KeyboardKey.KEY_NULL)
         self._size_window_to_monitor()
         set_target_fps(self.settings["client"]["fps"])
         init_audio_device()
         set_master_volume(self.settings["audio"]["master_volume"])
-        # Load every sound once, now that the audio device exists (see core/assets.py).
-        self.assets = Assets()
+        # Load every picture and sound once, now that the window and the audio
+        # device exist (see core/assets.py).
+        self.assets = Assets(self.characters)
         self.canvas = load_render_texture(self.screen_width, self.screen_height)
         self._apply_canvas_filter()
-        self.states.change(CharacterSelectState(self))
+        self.states.change(TitleState(self))
 
         # Main loop. Update first (the current state reads this frame's keys and
         # sends them, then the session runs the network and, on the host, the
         # server), then draw the result.
-        while not window_should_close():
+        while not window_should_close() and not self._quit:
             dt = get_frame_time()
             if is_key_pressed(KeyboardKey.KEY_F11):
                 # "Borderless" fullscreen: a window covering the whole screen.
                 # (Real fullscreen would switch the monitor's resolution.)
                 toggle_borderless_windowed()
             self._check_settings_reload(dt)
+            self._check_copy_address()
             self.states.update(dt)
-            self.session.update(dt)
+            if self.session is not None:  # (a screen may have just left the game)
+                self.session.update(dt)
 
             # Draw the game onto the canvas, then stretch the canvas to the window.
             begin_texture_mode(self.canvas)
@@ -100,7 +173,7 @@ class Game:
             self._draw_canvas_to_window()
             end_drawing()
 
-        self.session.close()
+        self._close_session()
         unload_render_texture(self.canvas)
         self.assets.unload()
         close_audio_device()
@@ -187,6 +260,15 @@ class Game:
             width = round(self.screen_width * scale)
             height = round(self.screen_height * scale)
         return Rectangle((window_width - width) // 2, (window_height - height) // 2, width, height)
+
+    def _check_copy_address(self):
+        """Ctrl+C while hosting copies the address players join with (e.g.
+        192.168.1.20:5555), ready to paste into Discord."""
+        if self.session is None or not self.session.is_host:
+            return
+        if ctrl_held() and is_key_pressed(KeyboardKey.KEY_C):
+            set_clipboard_text(self.session.address)
+            self.show_notice(f"Copied {self.session.address}")
 
     def _check_settings_reload(self, dt):
         """F5 re-reads data/settings.json, for tuning without restarting.

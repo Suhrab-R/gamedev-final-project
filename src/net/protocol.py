@@ -6,11 +6,11 @@ TCP (reliable, ordered) for things that must arrive, sent as one JSON
 object per line ("newline-delimited JSON"):
 
   client -> host
-    choose_character   {"character": "<character id>"}
+    choose_character   {"character": "<character id>", "name": "<the player's name>"}
 
   host -> client
     welcome            {"id", "team", "token", "udp_port"}   sent once on join
-    roster             {"players": [{"id", "team", "character", "is_host", "x", "y"}, ...]}
+    roster             {"players": [{"id", "team", "character", "name", "is_host", "x", "y"}, ...]}
                        sent whenever someone joins, leaves or picks a character
     level              {"level": {"platforms", "enemies", "flag"}, "lobby"}   (core/level.py)
                        sent on join and whenever the host changes the level;
@@ -22,9 +22,12 @@ object per line ("newline-delimited JSON"):
 UDP (fast, may lose or reorder packets) for data sent every frame, packed as
 compact binary with the struct module:
 
-  client -> host   input      the keys the player is holding (direction, jump, run)
-  host -> client   snapshot   the cameras, every player's position, facing, jump count, speed and on-ground flag,
-                              and every enemy's position, AI state and kind
+  client -> host   input      the keys the player is holding (direction, jump, run, grab)
+  host -> client   snapshot   the cameras, every player's position, facing, jump count, speed, on-ground flag,
+                              lives, escape presses left and pose, every enemy's position, AI state, kind, direction,
+                              and every item's position and kind, how far into the level
+                              it is (where the moving platforms are), how far up each
+                              retracting wall is and which pressure plates are pressed
 
 A lost UDP packet is simply replaced by the next one a frame later, so
 nothing ever stalls waiting for a resend (which is what TCP would do).
@@ -92,62 +95,89 @@ PACKET_SNAPSHOT = 2
 # struct format codes: "<" little-endian with no padding, B = uint8,
 # H = uint16, h = int16, I = uint32, b = int8, f = float32, ? = bool.
 INPUT_PACKET = struct.Struct("<BIIbbB")  # packet type, player's token, sequence number, input x, input y, buttons
-# packet type, frame number, player count, enemy count, then the cameras: how
+# packet type, frame number, player count, enemy count, item count, then the cameras: how
 # far a runner level's course has scrolled past the (still) screen,
 # and each team's camera height (world y at the top of their screen), blue
-# then red.
-SNAPSHOT_HEADER = struct.Struct("<BIBBfff")
+# then red. Then the level's moving parts: the level time (seconds; every
+# screen works out where the moving platforms are from it, see
+# core/level.py moving_platform_at), the wall count and the plate count.
+SNAPSHOT_HEADER = struct.Struct("<BIBBBffffBB")
 # player id, x, y, facing (1 or -1), jump count, horizontal speed (whole
-# pixels per second), on the ground, invulnerable (just respawned; drawn
-# blinking), lives left. Speed and on-ground aren't drawn yet; they're there
-# for a walk animation once characters have one.
-SNAPSHOT_PLAYER = struct.Struct("<HffbBh??B")
+# pixels per second), on the ground, blinking (just died, or protected; drawn
+# blinking), lives left, jump presses left to break free while carried (0 =
+# not carried), pose (what the sprite shows: its index in
+# entities.player.POSES). The speed sets how fast the run animation plays.
+SNAPSHOT_PLAYER = struct.Struct("<HffbBh??BBB")
 # enemy id, x, y, AI state (its index in entities.enemy.STATES), kind (its
-# index in core.level.ENEMY_KINDS).
-SNAPSHOT_ENEMY = struct.Struct("<HffBB")
+# index in core.level.ENEMY_KINDS), direction it walks (1 right, -1 left; the
+# sprite faces that way).
+SNAPSHOT_ENEMY = struct.Struct("<HffBBb")
+# item id, x, y, kind (its index in core.level.ITEM_KINDS).
+SNAPSHOT_ITEM = struct.Struct("<HffB")
+# how far up a retracting wall is: 0 (all the way down) to 255 (all the way up).
+SNAPSHOT_WALL = struct.Struct("<B")
+# whether a pressure plate is pressed.
+SNAPSHOT_PLATE = struct.Struct("<?")
 
 # Bits of the input packet's buttons byte (several can be set at once).
 BUTTON_JUMP = 1
 BUTTON_RUN = 2
+BUTTON_GRAB = 4  # L: pick up / carry (entities/carry.py)
 
 # Big enough for any packet we send (20 players is about 200 bytes).
 MAX_PACKET_SIZE = 2048
 
 
-def pack_input(token, sequence, input_x, input_y, jump_held, run_held):
+def pack_input(token, sequence, input_x, input_y, jump_held, run_held, grab_held):
     buttons = 0
     if jump_held:
         buttons |= BUTTON_JUMP
     if run_held:
         buttons |= BUTTON_RUN
+    if grab_held:
+        buttons |= BUTTON_GRAB
     return INPUT_PACKET.pack(PACKET_INPUT, token, sequence, input_x, input_y, buttons)
 
 
 def unpack_input(data):
-    """Return (token, sequence, input_x, input_y, jump_held, run_held), or None if malformed."""
+    """Return (token, sequence, input_x, input_y, jump_held, run_held, grab_held), or None if malformed."""
     try:
         _, token, sequence, input_x, input_y, buttons = INPUT_PACKET.unpack(data)
     except struct.error:
         return None
-    return token, sequence, input_x, input_y, bool(buttons & BUTTON_JUMP), bool(buttons & BUTTON_RUN)
+    return (token, sequence, input_x, input_y, bool(buttons & BUTTON_JUMP), bool(buttons & BUTTON_RUN),
+            bool(buttons & BUTTON_GRAB))
 
 
-def pack_snapshot(frame, cameras, players, enemies):
+def pack_snapshot(frame, cameras, players, enemies, items, mechanisms):
     """cameras: (camera x, blue camera y, red camera y).
-    players: list of (player_id, x, y, facing, jump_count, vx, on_ground, invulnerable, lives).
-    enemies: list of (enemy_id, x, y, state_index, kind_index). All players come first, then all enemies."""
-    data = SNAPSHOT_HEADER.pack(PACKET_SNAPSHOT, frame, len(players), len(enemies), *cameras)
+    players: list of (player_id, x, y, facing, jump_count, vx, on_ground, blinking, lives, escape_presses_left,
+                      pose_index).
+    enemies: list of (enemy_id, x, y, state_index, kind_index, direction).
+    items: list of (item_id, x, y, kind_index).
+    mechanisms: (level time, [how far up each wall is, 0 to 1], [whether each plate is pressed]).
+    All players come first, then all enemies, all items, all walls and all plates."""
+    level_time, wall_raised, plates_pressed = mechanisms
+    data = SNAPSHOT_HEADER.pack(PACKET_SNAPSHOT, frame, len(players), len(enemies), len(items), *cameras,
+                                level_time, len(wall_raised), len(plates_pressed))
     for player in players:
         data += SNAPSHOT_PLAYER.pack(*player)
     for enemy in enemies:
         data += SNAPSHOT_ENEMY.pack(*enemy)
+    for item in items:
+        data += SNAPSHOT_ITEM.pack(*item)
+    for raised in wall_raised:
+        data += SNAPSHOT_WALL.pack(round(min(max(raised, 0.0), 1.0) * 255))
+    for pressed in plates_pressed:
+        data += SNAPSHOT_PLATE.pack(pressed)
     return data
 
 
 def unpack_snapshot(data):
-    """Return (frame, cameras, players, enemies), or None if the packet is malformed."""
+    """Return (frame, cameras, players, enemies, items, mechanisms), or None if the packet is malformed."""
     try:
-        _, frame, player_count, enemy_count, scroll_x, blue_camera, red_camera = SNAPSHOT_HEADER.unpack_from(data, 0)
+        (_, frame, player_count, enemy_count, item_count, scroll_x, blue_camera, red_camera,
+         level_time, wall_count, plate_count) = SNAPSHOT_HEADER.unpack_from(data, 0)
         offset = SNAPSHOT_HEADER.size
         players = []
         for _ in range(player_count):
@@ -157,9 +187,22 @@ def unpack_snapshot(data):
         for _ in range(enemy_count):
             enemies.append(SNAPSHOT_ENEMY.unpack_from(data, offset))
             offset += SNAPSHOT_ENEMY.size
+        items = []
+        for _ in range(item_count):
+            items.append(SNAPSHOT_ITEM.unpack_from(data, offset))
+            offset += SNAPSHOT_ITEM.size
+        wall_raised = []
+        for _ in range(wall_count):
+            wall_raised.append(SNAPSHOT_WALL.unpack_from(data, offset)[0] / 255)
+            offset += SNAPSHOT_WALL.size
+        plates_pressed = []
+        for _ in range(plate_count):
+            plates_pressed.append(SNAPSHOT_PLATE.unpack_from(data, offset)[0])
+            offset += SNAPSHOT_PLATE.size
     except struct.error:
         return None
-    return frame, (scroll_x, blue_camera, red_camera), players, enemies
+    return (frame, (scroll_x, blue_camera, red_camera), players, enemies, items,
+            (level_time, wall_raised, plates_pressed))
 
 
 def make_udp_socket(port=0):

@@ -12,12 +12,27 @@ Press E while hosting to switch edit mode on or off. In edit mode:
                           building arrows and other hints for players out of blocks
     8  pit                runner levels: drag sideways to remove the ground there
                           (right-click in the gap to fill it back in)
-    Ctrl + drag           move a platform (its enemies come with it), decoration, enemy or the flag
+    9  item               click to place an item that players can pick up and throw
+                          (on the platform under the mouse, or it falls from there).
+                          Press 9 again to switch to the next kind of item.
+    TAB                   switch to the second page of tools (and back):
+      1  moving platform  drag to draw it, then click where it should travel to
+                          (press 1 again to switch between one-way and solid).
+                          Mouse wheel over a moving platform: faster / slower
+      2  retracting wall  drag to draw it, standing on a platform: it sinks into
+                          the platform while a pressure plate linked to it is pressed
+      3  pressure plate   click on a platform (or the ground) to lay one there; it
+                          stays selected, so click walls to link / unlink them
+                          to it (lines show the links). Click a plate to select it
+    Ctrl + drag           move a platform (its enemies come with it), decoration, wall,
+                          enemy, item or the flag
     Right-click           delete what's under the mouse (a platform takes its enemies
                           with it). Where a decoration and a platform overlap, the
                           decoration is picked while tool 7 is selected.
     M                     mirror mode: placing, moving and deleting platforms and
-                          enemies also does the same for the other team. Climb
+                          enemies also does the same for the other team (so do
+                          walls, moving platforms and pressure plates; linking a
+                          wall to a plate also links the two copies). Climb
                           levels: on the other side of the middle line. Runner
                           levels: in the same spot in the other lane, up to
                           where the lanes merge. (The flag isn't mirrored;
@@ -31,8 +46,9 @@ F (in or out of edit mode) toggles fly mode: WASD flies your character
 through everything, SHIFT flies faster, and your team's camera follows you
 down as well as up.
 
-Everything snaps to half a block (hold ALT to place exactly at the mouse
-instead). In edit mode an outline follows the mouse showing exactly where
+Everything snaps to half a block, except platform heights, which snap to a
+quarter block so platforms can be thinner (hold ALT to place exactly at the
+mouse instead). Moving platforms wait at their starts while edit mode is on. In edit mode an outline follows the mouse showing exactly where
 the selected tool will put things. Every change is saved to the level's file
 in data/ (e.g. data/level2.json) straight away and sent to every player, so
 they see it instantly. The editor also watches that file, so saving it from
@@ -45,10 +61,11 @@ import os
 from pyray import *
 
 from core.level import (
-    CHASER, REGULAR, RUNNER, clean_level, flag_rect, level_path, load_level, save_level, split_end_x,
+    CHASER, ITEM_KINDS, REGULAR, RUNNER, clean_level, flag_rect, level_path, load_level, save_level, split_end_x,
 )
+from entities.item import item_size
 from entities.player import hitbox_size
-from ui.draw import TEXT_COLOR, draw_grid
+from ui.draw import PLATE_HEIGHT, TEXT_COLOR, draw_grid
 
 TOOLS = {
     KeyboardKey.KEY_ONE: "one-way platform",
@@ -59,8 +76,20 @@ TOOLS = {
     KeyboardKey.KEY_SIX: "place me",
     KeyboardKey.KEY_SEVEN: "decoration",
     KeyboardKey.KEY_EIGHT: "pit",
+    KeyboardKey.KEY_NINE: "item",
 }
-DRAG_TOOLS = ("one-way platform", "solid platform", "decoration", "pit")  # drawn by dragging out a box
+# The second page of tools (TAB): the level's moving parts.
+PAGE_TWO_TOOLS = {
+    KeyboardKey.KEY_ONE: "moving platform",
+    KeyboardKey.KEY_TWO: "retracting wall",
+    KeyboardKey.KEY_THREE: "pressure plate",
+}
+PAGES = (TOOLS, PAGE_TWO_TOOLS)
+# Drawn by dragging out a box.
+DRAG_TOOLS = ("one-way platform", "solid platform", "decoration", "pit", "moving platform", "retracting wall")
+PLATE_WIDTH_BLOCKS = 1  # how wide a new pressure plate is
+SPEED_STEP = 10  # px/s per mouse wheel notch, for a moving platform's speed
+MIN_SPEED = 10
 FILE_CHECK_SECONDS = 0.5  # how often to look for outside changes to the level file
 SCROLL_SPEED = 900  # runner levels: how fast the arrow keys move along the course (px/s)
 SCROLL_FAST_SPEED = 3000  # with SHIFT held
@@ -68,7 +97,11 @@ WHEEL_STEP = 200  # pixels per mouse wheel notch
 
 PREVIEW_COLOR = Color(40, 120, 255, 255)
 ENEMY_START_COLOR = Color(200, 40, 40, 255)
+ITEM_START_COLOR = Color(190, 120, 0, 255)
 MIRROR_LINE_COLOR = Color(160, 60, 200, 255)
+MOVE_PATH_COLOR = Color(0, 150, 130, 255)  # a moving platform's path and far end
+LINK_COLOR = Color(200, 120, 0, 140)  # a pressure plate's links to its walls
+SELECTED_LINK_COLOR = Color(230, 60, 0, 255)
 PANEL_COLOR = Color(255, 255, 255, 225)
 
 
@@ -78,6 +111,13 @@ class LevelEditor:
         self.active = False
         self.mirror = False
         self.tool = "one-way platform"
+        self.item_kind = ITEM_KINDS[0]  # which kind of item the item tool places
+        self.page = 0  # which page of tools the number keys pick from (TAB switches)
+        self.moving_solid = False  # whether the moving platform tool makes solid platforms
+        # A moving platform that has been drawn and is waiting for a click on
+        # where it travels to, or None.
+        self.pending_move = None
+        self.selected_plate = None  # index of the pressure plate whose links clicks change
         self.drag_start = None  # where a platform drag started (snapped), or None
         # During Ctrl + drag: (what, index, grab offset x, grab offset y, index of its mirror or None)
         self.moving = None
@@ -98,28 +138,55 @@ class LevelEditor:
                                   else "Fly mode off")
         if is_key_pressed(KeyboardKey.KEY_E):
             self.active = not self.active
-            self.drag_start = self.moving = None
+            self.drag_start = self.moving = self.pending_move = None
             session.set_scroll_paused(self.active)  # a runner level holds still while editing
             self.game.show_notice("Edit mode on (E to leave)" if self.active else "Edit mode off")
         if not self.active:
             return
+        mouse_x, mouse_y = self._mouse()
+        wheel = get_mouse_wheel_move()
+        moving_index = self._moving_platform_at(mouse_x, mouse_y) if self.tool == "moving platform" else None
+        if wheel != 0 and moving_index is not None:
+            self._change_speed(moving_index, wheel)
+            wheel = 0  # used up: don't scroll the course too
         if self.level["mode"] == RUNNER:
-            self._scroll_course(dt)
+            self._scroll_course(dt, wheel)
 
-        for key, tool in TOOLS.items():
+        if is_key_pressed(KeyboardKey.KEY_TAB):
+            self.page = (self.page + 1) % len(PAGES)
+            self.tool = next(iter(PAGES[self.page].values()))  # that page's first tool
+            self.pending_move = self.selected_plate = None
+            self.game.show_notice(f"Tools page {self.page + 1}")
+        for key, tool in PAGES[self.page].items():
             if is_key_pressed(key):
+                if tool == "item" and self.tool == "item":
+                    # Already on the item tool: switch to the next kind of item.
+                    next_kind = (ITEM_KINDS.index(self.item_kind) + 1) % len(ITEM_KINDS)
+                    self.item_kind = ITEM_KINDS[next_kind]
+                    self.game.show_notice(f"Item: {self.item_kind}")
+                elif tool == "moving platform" and self.tool == "moving platform":
+                    self.moving_solid = not self.moving_solid
+                    self.game.show_notice("Moving platforms: " + ("solid" if self.moving_solid else "one-way"))
+                if tool != self.tool:
+                    self.pending_move = None
+                    self.selected_plate = None
                 self.tool = tool
         if is_key_pressed(KeyboardKey.KEY_M):
             self.mirror = not self.mirror
             self.game.show_notice("Mirror mode on" if self.mirror else "Mirror mode off")
 
-        mouse_x, mouse_y = self._mouse()
         ctrl = is_key_down(KeyboardKey.KEY_LEFT_CONTROL) or is_key_down(KeyboardKey.KEY_RIGHT_CONTROL)
 
         if is_mouse_button_pressed(MouseButton.MOUSE_BUTTON_RIGHT):
-            self._delete_at(mouse_x, mouse_y)
+            if self.pending_move is not None:
+                self.pending_move = None  # right-click cancels a moving platform that has no end yet
+                self.game.show_notice("Moving platform cancelled")
+            else:
+                self._delete_at(mouse_x, mouse_y)
         elif is_mouse_button_pressed(MouseButton.MOUSE_BUTTON_LEFT):
-            if ctrl:
+            if self.pending_move is not None:
+                self._finish_moving_platform(mouse_x, mouse_y)
+            elif ctrl:
                 self._start_move(mouse_x, mouse_y)
             elif self.tool in DRAG_TOOLS:
                 self.drag_start = (self._snap(mouse_x), self._snap(mouse_y))
@@ -127,6 +194,10 @@ class LevelEditor:
                 self._place_enemy(mouse_x, mouse_y, REGULAR if self.tool == "regular enemy" else CHASER)
             elif self.tool == "flag":
                 self._place_flag(mouse_x, mouse_y)
+            elif self.tool == "item":
+                self._place_item(mouse_x, mouse_y)
+            elif self.tool == "pressure plate":
+                self._click_plate_tool(mouse_x, mouse_y)
             else:
                 self._place_me(mouse_x, mouse_y)
 
@@ -136,7 +207,7 @@ class LevelEditor:
             elif self.moving is not None:
                 self._finish_move(mouse_x, mouse_y)
 
-    def _scroll_course(self, dt):
+    def _scroll_course(self, dt, wheel):
         """Runner levels: arrow keys / mouse wheel move along the course."""
         shift = is_key_down(KeyboardKey.KEY_LEFT_SHIFT) or is_key_down(KeyboardKey.KEY_RIGHT_SHIFT)
         speed = SCROLL_FAST_SPEED if shift else SCROLL_SPEED
@@ -145,7 +216,7 @@ class LevelEditor:
             x += speed * dt
         if is_key_down(KeyboardKey.KEY_LEFT):
             x -= speed * dt
-        x -= get_mouse_wheel_move() * WHEEL_STEP  # wheel up = back toward the start
+        x -= wheel * WHEEL_STEP  # wheel up = back toward the start
         if is_key_pressed(KeyboardKey.KEY_HOME):
             x = 0
         self.game.session.set_scroll(x)
@@ -176,6 +247,21 @@ class LevelEditor:
         for index in range(len(self.level["enemies"])):
             x, y, size, _ = self._enemy_rect(index)
             draw_rectangle_lines_ex(Rectangle(x, y, size, size), 2, ENEMY_START_COLOR)
+        # Where each item starts (players may have carried it away since).
+        for item in self.level["items"]:
+            width, height = item_size(self.game.settings, item["kind"])
+            draw_rectangle_lines_ex(Rectangle(item["x"], item["y"], width, height), 2, ITEM_START_COLOR)
+        self._draw_moving_paths()
+        self._draw_plate_links()
+        if self.pending_move is not None:
+            # The platform just drawn, and where it would travel to (centered on the mouse).
+            box = self.pending_move
+            end_x, end_y = self._move_end(box, mouse_x, mouse_y)
+            draw_rectangle_lines_ex(Rectangle(box["x"], box["y"], box["width"], box["height"]), 2, MOVE_PATH_COLOR)
+            draw_rectangle_lines_ex(Rectangle(end_x, end_y, box["width"], box["height"]), 2, PREVIEW_COLOR)
+            draw_line_ex(Vector2(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2),
+                         Vector2(end_x + box["width"] / 2, end_y + box["height"] / 2), 2, MOVE_PATH_COLOR)
+            return
 
         if self.drag_start is not None:
             x, y, width, height = self._platform_rect(*self.drag_start, mouse_x, mouse_y)
@@ -202,9 +288,20 @@ class LevelEditor:
         if tool == "flag":
             _, _, width, height = flag_rect({"x": 0, "y": 0}, self.game.settings)
             box = (self._snap(mouse_x - width / 2), self._snap(mouse_y) - height, width, height)
+        elif tool == "item":
+            width, height = item_size(self.game.settings, self.item_kind)
+            box = (*self._item_spot(mouse_x, mouse_y, self.item_kind), width, height)
+        elif tool == "pressure plate":
+            spot = self._plate_spot(mouse_x, mouse_y)
+            if (spot is None or self._plate_at(mouse_x, mouse_y) is not None
+                    or self._wall_at(mouse_x, mouse_y) is not None):
+                return  # a click here selects or links instead (or does nothing)
+            x, y, width = spot
+            box = (x, y - PLATE_HEIGHT, width, PLATE_HEIGHT)
         else:
             index = self._platform_under(mouse_x, mouse_y)
             if "enemy" in tool:
+                index = self._platform_under(mouse_x, mouse_y, still_only=True)
                 if index is None or self.level["mode"] == RUNNER:
                     # Nowhere to put an enemy here: a small red X.
                     draw_line_ex(Vector2(mouse_x - 8, mouse_y - 8), Vector2(mouse_x + 8, mouse_y + 8), 2,
@@ -243,8 +340,15 @@ class LevelEditor:
             self._apply(level, "Added a pit")
             return
         box = {"x": x, "y": y, "width": width, "height": height}
+        if self.tool == "moving platform":
+            # Not added yet: the next click says where it travels to.
+            self.pending_move = dict(box, solid=self.moving_solid)
+            self.game.show_notice("Now click where it should travel to (right-click to cancel)")
+            return
         if self.tool == "decoration":
             kind = "decorations"
+        elif self.tool == "retracting wall":
+            kind = "walls"
         else:
             kind = "platforms"
             box["solid"] = self.tool == "solid platform"
@@ -258,9 +362,9 @@ class LevelEditor:
         if self.level["mode"] == RUNNER:
             self.game.show_notice("Runner levels don't have enemies (yet)")
             return
-        index = self._platform_under(mouse_x, mouse_y)
+        index = self._platform_under(mouse_x, mouse_y, still_only=True)
         if index is None:
-            self.game.show_notice("Click on or just above a platform to put an enemy there")
+            self.game.show_notice("Click on or just above a platform that doesn't move to put an enemy there")
             return
         level = self._copy_level()
         x = self._snap(mouse_x)
@@ -270,6 +374,136 @@ class LevelEditor:
             if mirrored is not None:
                 level["enemies"].append({"platform": mirrored[1], "x": mirrored[0], "kind": kind})
         self._apply(level, f"Added a {kind} enemy")
+
+    def _item_spot(self, mouse_x, mouse_y, kind):
+        """Where an item of this kind placed at the mouse starts (its top-left
+        corner): standing on the platform under the mouse if there is one,
+        otherwise centered on the mouse (it falls from there when the level starts)."""
+        width, height = item_size(self.game.settings, kind)
+        x = self._snap(mouse_x) - width / 2
+        index = self._platform_under(mouse_x, mouse_y)
+        if index is not None:
+            return x, self.level["platforms"][index]["y"] - height
+        return x, self._snap(mouse_y) - height / 2
+
+    def _place_item(self, mouse_x, mouse_y):
+        level = self._copy_level()
+        x, y = self._item_spot(mouse_x, mouse_y, self.item_kind)
+        level["items"].append({"x": x, "y": y, "kind": self.item_kind})
+        width, height = item_size(self.game.settings, self.item_kind)
+        mirrored = self._mirror_box(x, y, width, height)
+        if self.mirror and mirrored is not None and mirrored != (x, y):
+            level["items"].append({"x": mirrored[0], "y": mirrored[1], "kind": self.item_kind})
+        self._apply(level, f"Added a {self.item_kind} item")
+
+    def _move_end(self, box, mouse_x, mouse_y):
+        """Where a moving platform's far end goes for a click at the mouse:
+        the platform centered on the mouse (snapped)."""
+        return self._snap(mouse_x - box["width"] / 2), self._snap(mouse_y - box["height"] / 2)
+
+    def _finish_moving_platform(self, mouse_x, mouse_y):
+        """The click after drawing a moving platform: add it, travelling to here."""
+        box = self.pending_move
+        self.pending_move = None
+        to_x, to_y = self._move_end(box, mouse_x, mouse_y)
+        level = self._copy_level()
+        level["platforms"].append(dict(box, move={"to_x": to_x, "to_y": to_y}))
+        start = self._mirror_box(box["x"], box["y"], box["width"], box["height"])
+        end = self._mirror_box(to_x, to_y, box["width"], box["height"])
+        if self.mirror and start is not None and end is not None and start != (box["x"], box["y"]):
+            level["platforms"].append(dict(box, x=start[0], y=start[1], move={"to_x": end[0], "to_y": end[1]}))
+        self._apply(level, "Added a moving platform")
+
+    def _change_speed(self, index, wheel):
+        """Mouse wheel over a moving platform: make it faster (up) or slower (down)."""
+        level = self._copy_level()
+        move = level["platforms"][index]["move"]
+        speed = move.get("speed", self.game.settings["mechanisms"]["moving_platform_speed"])
+        move["speed"] = max(MIN_SPEED, round(speed + wheel * SPEED_STEP))
+        self._apply(level, f"Moving platform speed: {move['speed']} px/s")
+
+    def _plate_spot(self, mouse_x, mouse_y):
+        """Where a pressure plate laid at the mouse goes: (x, floor y, width)
+        on the platform that doesn't move under the mouse, or on the ground
+        strip; None if there's nothing to lay it on."""
+        block = self.game.settings["world"]["block_size"]
+        width = PLATE_WIDTH_BLOCKS * block
+        index = self._platform_under(mouse_x, mouse_y, still_only=True)
+        if index is not None:
+            floor_y = self.level["platforms"][index]["y"]
+        else:
+            world = self.game.settings["world"]
+            ground_y = world["height"] - world["ground_height"]
+            if not ground_y - block <= mouse_y <= world["height"]:
+                return None
+            floor_y = ground_y
+        return self._snap(mouse_x) - width / 2, floor_y, width
+
+    def _click_plate_tool(self, mouse_x, mouse_y):
+        """The pressure plate tool: click a plate to select it, click a wall
+        to link it to (or unlink it from) the selected plate, or click on a
+        platform to lay a new plate there (it's selected straight away)."""
+        plate = self._plate_at(mouse_x, mouse_y)
+        if plate is not None:
+            self.selected_plate = None if plate == self.selected_plate else plate
+            self.game.show_notice("Plate selected: click walls to link them" if self.selected_plate is not None
+                                  else "Plate unselected")
+            return
+        wall = self._wall_at(mouse_x, mouse_y)
+        if wall is not None:
+            if self.selected_plate is None:
+                self.game.show_notice("Select a pressure plate first (click it)")
+                return
+            level = self._copy_level()
+            link = wall not in level["plates"][self.selected_plate]["walls"]  # clicking a linked wall unlinks it
+            pairs = [(self.selected_plate, wall)]
+            if self.mirror:
+                # The other team's copy of the plate gets the same change for
+                # the other team's copy of the wall.
+                mirror_plate = self._mirror_plate(self.selected_plate)
+                mirror_wall = self._mirror_index("walls", wall)
+                if mirror_plate is not None and mirror_wall is not None:
+                    pairs.append((mirror_plate, mirror_wall))
+            for plate_index, wall_index in pairs:
+                links = level["plates"][plate_index]["walls"]
+                if link and wall_index not in links:
+                    links.append(wall_index)
+                elif not link and wall_index in links:
+                    links.remove(wall_index)
+            self._apply(level, "Linked the wall" if link else "Unlinked the wall")
+            return
+        spot = self._plate_spot(mouse_x, mouse_y)
+        if spot is None:
+            self.selected_plate = None
+            return
+        x, y, width = spot
+        level = self._copy_level()
+        level["plates"].append({"x": x, "y": y, "width": width, "walls": []})
+        self.selected_plate = len(level["plates"]) - 1
+        mirrored = self._mirror_plate_spot(x, y, width)
+        if self.mirror and mirrored is not None:
+            level["plates"].append({"x": mirrored[0], "y": mirrored[1], "width": width, "walls": []})
+        self._apply(level, "Added a pressure plate: now click walls to link them")
+
+    def _mirror_plate_spot(self, x, floor_y, width):
+        """Where the other team's copy of a plate at x on the floor at floor_y
+        goes: (x, floor y), or None if it has no copy."""
+        mirrored = self._mirror_box(x, floor_y - PLATE_HEIGHT, width, PLATE_HEIGHT)
+        if mirrored is None or mirrored == (x, floor_y - PLATE_HEIGHT):
+            return None
+        return mirrored[0], mirrored[1] + PLATE_HEIGHT
+
+    def _mirror_plate(self, index):
+        """The index of the plate that is index's mirror image, or None."""
+        plate = self.level["plates"][index]
+        mirrored = self._mirror_plate_spot(plate["x"], plate["y"], plate["width"])
+        if mirrored is None:
+            return None
+        for other, candidate in enumerate(self.level["plates"]):
+            if (other != index and candidate["width"] == plate["width"]
+                    and abs(candidate["x"] - mirrored[0]) < 0.5 and abs(candidate["y"] - mirrored[1]) < 0.5):
+                return other
+        return None
 
     def _place_flag(self, mouse_x, mouse_y):
         level = self._copy_level()
@@ -297,6 +531,31 @@ class LevelEditor:
                 doomed.add(self._mirror_enemy(enemy))
             level["enemies"] = [e for i, e in enumerate(level["enemies"]) if i not in doomed]
             self._apply(level, "Deleted an enemy")
+        elif self._item_at(x, y) is not None:
+            item = self._item_at(x, y)
+            doomed = {item}
+            if self.mirror:
+                doomed.add(self._mirror_item(item))
+            level["items"] = [it for i, it in enumerate(level["items"]) if i not in doomed]
+            self._apply(level, "Deleted an item")
+        elif self._plate_at(x, y) is not None:
+            doomed = {self._plate_at(x, y)}
+            if self.mirror:
+                doomed.add(self._mirror_plate(self._plate_at(x, y)))
+            level["plates"] = [plate for i, plate in enumerate(level["plates"]) if i not in doomed]
+            self.selected_plate = None
+            self._apply(level, "Deleted a pressure plate")
+        elif self._wall_at(x, y) is not None:
+            doomed = {self._wall_at(x, y)}
+            if self.mirror:
+                doomed.add(self._mirror_index("walls", self._wall_at(x, y)))
+            doomed.discard(None)
+            level["walls"] = [w for i, w in enumerate(level["walls"]) if i not in doomed]
+            # Plates forget the deleted walls, and links to later walls move
+            # down one per deleted wall before them.
+            for plate in level["plates"]:
+                plate["walls"] = [i - sum(1 for d in doomed if d < i) for i in plate["walls"] if i not in doomed]
+            self._apply(level, "Deleted a wall")
         elif self._flag_at(x, y):
             level["flag"] = None
             self._apply(level, "Deleted the flag")
@@ -326,10 +585,14 @@ class LevelEditor:
             self._apply(level, "Deleted a platform")
 
     def _start_move(self, x, y):
-        """Grab whatever is under the mouse (an enemy first, then the flag, then a platform)."""
+        """Grab whatever is under the mouse (an enemy first, then an item, the flag, a decoration, a platform)."""
         enemy = self._enemy_at(x, y)
         if enemy is not None:
             self.moving = ("enemy", enemy, 0, 0, self._mirror_enemy(enemy) if self.mirror else None)
+            return
+        item = self._item_at(x, y)
+        if item is not None:
+            self.moving = ("item", item, 0, 0, self._mirror_item(item) if self.mirror else None)
             return
         level = self.level
         if self._flag_at(x, y):
@@ -340,6 +603,12 @@ class LevelEditor:
             data = level["decorations"][decoration]
             mirror = self._mirror_decoration(decoration) if self.mirror else None
             self.moving = ("decoration", decoration, x - data["x"], y - data["y"], mirror)
+            return
+        wall = self._wall_at(x, y)
+        if wall is not None:
+            data = level["walls"][wall]
+            mirror = self._mirror_index("walls", wall) if self.mirror else None
+            self.moving = ("wall", wall, x - data["x"], y - data["y"], mirror)
             return
         platform = self._platform_at(x, y)
         if platform is not None:
@@ -358,18 +627,24 @@ class LevelEditor:
             mirrored = self._mirror_box(x, y, width, height)
             if mirror is not None and mirrored is not None:
                 self._move_platform(level, mirror, *mirrored)
-        elif what == "decoration":
-            level["decorations"][index].update(x=x, y=y)
-            height = level["decorations"][index]["height"]
-            mirrored = self._mirror_box(x, y, width, height)
+        elif what in ("decoration", "wall"):
+            boxes = level[what + "s"]
+            boxes[index].update(x=x, y=y)
+            mirrored = self._mirror_box(x, y, width, boxes[index]["height"])
             if mirror is not None and mirrored is not None:
-                level["decorations"][mirror].update(x=mirrored[0], y=mirrored[1])
+                boxes[mirror].update(x=mirrored[0], y=mirrored[1])
         elif what == "flag":
             level["flag"] = {"x": x, "y": y}
+        elif what == "item":
+            level["items"][index].update(x=x, y=y)
+            height = item_size(self.game.settings, level["items"][index]["kind"])[1]
+            mirrored = self._mirror_box(x, y, width, height)
+            if mirror is not None and mirrored is not None:
+                level["items"][mirror].update(x=mirrored[0], y=mirrored[1])
         else:
-            platform = self._platform_under(mouse_x, mouse_y)
+            platform = self._platform_under(mouse_x, mouse_y, still_only=True)
             if platform is None:
-                self.game.show_notice("Enemies have to go on a platform")
+                self.game.show_notice("Enemies have to go on a platform that doesn't move")
                 return
             level["enemies"][index].update(platform=platform, x=self._snap(mouse_x))
             mirrored = self._mirror_enemy_spot(self._snap(mouse_x), self.level["platforms"][platform]["y"])
@@ -380,8 +655,11 @@ class LevelEditor:
     @staticmethod
     def _move_platform(level, index, x, y):
         platform = level["platforms"][index]
-        dx = x - platform["x"]
+        dx, dy = x - platform["x"], y - platform["y"]
         platform["x"], platform["y"] = x, y
+        if "move" in platform:  # a moving platform's whole path moves with it
+            platform["move"]["to_x"] += dx
+            platform["move"]["to_y"] += dy
         for enemy in level["enemies"]:
             if enemy["platform"] == index:
                 enemy["x"] += dx  # its enemies ride along
@@ -456,6 +734,19 @@ class LevelEditor:
                 return other
         return None
 
+    def _mirror_item(self, index):
+        """The index of the item that is index's mirror image, or None."""
+        item = self.level["items"][index]
+        width, height = item_size(self.game.settings, item["kind"])
+        mirrored = self._mirror_box(item["x"], item["y"], width, height)
+        if mirrored is None:
+            return None
+        for other, candidate in enumerate(self.level["items"]):
+            if (other != index and candidate["kind"] == item["kind"]
+                    and abs(candidate["x"] - mirrored[0]) < 0.5 and abs(candidate["y"] - mirrored[1]) < 0.5):
+                return other
+        return None
+
     def _mirror_enemy(self, index):
         """The index of the enemy that is index's mirror image, or None."""
         enemy = self.level["enemies"][index]
@@ -524,34 +815,47 @@ class LevelEditor:
         # A deep copy, so the level everyone is playing isn't changed until _apply().
         return copy.deepcopy(self.level)
 
-    def _snap(self, value):
-        """Round to the nearest half block, so things line up easily. While
-        ALT is held, only to the nearest whole pixel (exactly at the mouse)."""
+    def _snap(self, value, blocks=0.5):
+        """Round to the nearest half block (or that many blocks), so things
+        line up easily. While ALT is held, only to the nearest whole pixel
+        (exactly at the mouse)."""
         if is_key_down(KeyboardKey.KEY_LEFT_ALT) or is_key_down(KeyboardKey.KEY_RIGHT_ALT):
             return round(value)
-        step = self.game.settings["world"]["block_size"] / 2
+        step = self.game.settings["world"]["block_size"] * blocks
         snapped = round(value / step) * step
         # 200 instead of 200.0, so level.json stays tidy.
         return int(snapped) if float(snapped).is_integer() else snapped
 
     def _platform_rect(self, start_x, start_y, mouse_x, mouse_y):
         """The platform a drag from (start_x, start_y) to the mouse would make.
-        At least half a block in each direction, so a click still makes one."""
-        step = self.game.settings["world"]["block_size"] / 2
-        end_x, end_y = self._snap(mouse_x), self._snap(mouse_y)
-        x, y = min(start_x, end_x), min(start_y, end_y)
-        return x, y, max(abs(end_x - start_x), step), max(abs(end_y - start_y), step)
+        Positions and widths snap to half a block, heights to a quarter block
+        (so a platform can be a quarter block thin). At least half a block
+        wide and a quarter block tall, so a click still makes one."""
+        block = self.game.settings["world"]["block_size"]
+        end_x = self._snap(mouse_x)
+        x, width = min(start_x, end_x), max(abs(end_x - start_x), block / 2)
+        if mouse_y >= start_y:
+            # Dragged down: the top stays where the drag started.
+            y, height = start_y, self._snap(mouse_y - start_y, 0.25)
+        else:
+            # Dragged up: the top is at the mouse, snapped like any position.
+            y = self._snap(mouse_y)
+            height = start_y - y
+        return x, y, width, max(height, block / 4)
 
     def _moved_rect(self, mouse_x, mouse_y):
         """Where the thing being moved would end up: (x, y, width, height)."""
         what, index, offset_x, offset_y, _ = self.moving
-        if what in ("platform", "decoration"):
+        if what in ("platform", "decoration", "wall"):
             platform = self.level[what + "s"][index]
             return (self._snap(mouse_x - offset_x), self._snap(mouse_y - offset_y),
                     platform["width"], platform["height"])
         if what == "flag":
             _, _, width, height = flag_rect(self.level["flag"], self.game.settings)
             return self._snap(mouse_x - offset_x), self._snap(mouse_y - offset_y), width, height
+        if what == "item":
+            kind = self.level["items"][index]["kind"]
+            return (*self._item_spot(mouse_x, mouse_y, kind), *item_size(self.game.settings, kind))
         size = self.game.settings["enemy"]["size"]
         platform = self._platform_under(mouse_x, mouse_y)
         top = self.level["platforms"][platform]["y"] if platform is not None else mouse_y
@@ -568,6 +872,39 @@ class LevelEditor:
         for index in reversed(range(len(self.level["enemies"]))):
             if _inside(x, y, *self._enemy_rect(index)):
                 return index
+        return None
+
+    def _item_at(self, x, y):
+        """The index of the item whose starting spot is under the mouse (the newest first), or None."""
+        items = self.level["items"]
+        for index in reversed(range(len(items))):
+            width, height = item_size(self.game.settings, items[index]["kind"])
+            if _inside(x, y, items[index]["x"], items[index]["y"], width, height):
+                return index
+        return None
+
+    def _wall_at(self, x, y):
+        """The index of the retracting wall under the mouse (drawn fully up), or None."""
+        walls = self.level["walls"]
+        for index in reversed(range(len(walls))):
+            w = walls[index]
+            if _inside(x, y, w["x"], w["y"], w["width"], w["height"]):
+                return index
+        return None
+
+    def _plate_at(self, x, y):
+        """The index of the pressure plate under the mouse (with a little room
+        around it, since plates are thin), or None."""
+        for index, plate in enumerate(self.level["plates"]):
+            if _inside(x, y, plate["x"], plate["y"] - PLATE_HEIGHT - 4, plate["width"], PLATE_HEIGHT + 8):
+                return index
+        return None
+
+    def _moving_platform_at(self, x, y):
+        """The index of the moving platform under the mouse (at its start), or None."""
+        index = self._platform_at(x, y)
+        if index is not None and "move" in self.level["platforms"][index]:
+            return index
         return None
 
     def _flag_at(self, x, y):
@@ -608,26 +945,73 @@ class LevelEditor:
                 return index
         return None
 
-    def _platform_under(self, x, y):
+    def _platform_under(self, x, y, still_only=False):
         """The platform something clicked at (x, y) would stand on: the
-        highest one at or below the mouse, within a block. None if there isn't one."""
+        highest one at or below the mouse, within a block. None if there
+        isn't one. still_only leaves out moving platforms."""
         reach = self.game.settings["world"]["block_size"]
         best = None
         for index, p in enumerate(self.level["platforms"]):
+            if still_only and "move" in p:
+                continue
             if p["x"] <= x <= p["x"] + p["width"] and p["y"] - reach <= y <= p["y"] + p["height"]:
                 if best is None or p["y"] < self.level["platforms"][best]["y"]:
                     best = index
         return best
 
     # ------------------------------------------------------------------
+    # Showing the moving parts
+    # ------------------------------------------------------------------
+
+    def _draw_moving_paths(self):
+        """Each moving platform's far end (an outline) and the line it travels
+        along, with its speed."""
+        default_speed = self.game.settings["mechanisms"]["moving_platform_speed"]
+        for platform in self.level["platforms"]:
+            move = platform.get("move")
+            if move is None:
+                continue
+            width, height = platform["width"], platform["height"]
+            draw_rectangle_lines_ex(Rectangle(move["to_x"], move["to_y"], width, height), 2, MOVE_PATH_COLOR)
+            draw_line_ex(Vector2(platform["x"] + width / 2, platform["y"] + height / 2),
+                         Vector2(move["to_x"] + width / 2, move["to_y"] + height / 2), 2, MOVE_PATH_COLOR)
+            draw_text(f"{move.get('speed', default_speed)} px/s", int(move["to_x"]), int(move["to_y"] - 20),
+                      16, MOVE_PATH_COLOR)
+
+    def _draw_plate_links(self):
+        """A line from each pressure plate to every wall it lowers (the
+        selected plate's lines brighter), and a box round the selected plate."""
+        walls = self.level["walls"]
+        for index, plate in enumerate(self.level["plates"]):
+            selected = index == self.selected_plate
+            color = SELECTED_LINK_COLOR if selected else LINK_COLOR
+            start = Vector2(plate["x"] + plate["width"] / 2, plate["y"] - PLATE_HEIGHT / 2)
+            for wall_index in plate["walls"]:
+                wall = walls[wall_index]
+                end = Vector2(wall["x"] + wall["width"] / 2, wall["y"] + wall["height"] / 2)
+                draw_line_ex(start, end, 3 if selected else 2, color)
+            if selected:
+                draw_rectangle_lines_ex(Rectangle(plate["x"] - 4, plate["y"] - PLATE_HEIGHT - 4,
+                                                  plate["width"] + 8, PLATE_HEIGHT + 8), 2, SELECTED_LINK_COLOR)
+
+    # ------------------------------------------------------------------
     # The help panel
     # ------------------------------------------------------------------
 
     def _draw_help(self):
-        lines = ["EDIT MODE  (E to leave)"]
-        for number, tool in enumerate(TOOLS.values(), start=1):
+        lines = ["EDIT MODE  (E to leave)", f"TAB: tools page {self.page + 1} / {len(PAGES)}"]
+        for number, tool in enumerate(PAGES[self.page].values(), start=1):
             marker = ">" if tool == self.tool else " "
+            if tool == "item":
+                tool = f"item: {self.item_kind} (9 again = next kind)"
+            elif tool == "moving platform":
+                tool = f"moving platform: {'solid' if self.moving_solid else 'one-way'} (1 again = switch)"
             lines.append(f"{marker} {number}  {tool}")
+        if self.tool == "moving platform":
+            lines += ["Drag it out, then click its far end", "Wheel over one: faster / slower"]
+        elif self.tool == "pressure plate":
+            lines += ["Click a platform: new plate", "Click a plate: select it",
+                      "Click a wall: link / unlink it"]
         if self.level["mode"] == RUNNER:
             lines += ["Arrows / wheel: scroll", "  (SHIFT faster, HOME = start)"]
         lines += ["Left: place / drag a platform", "Ctrl + drag: move", "Right-click: delete",

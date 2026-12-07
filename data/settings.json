@@ -11,15 +11,37 @@
   "player": {
     "width": 26,
     "height": 60,
+    "scale": 1.2,
     "respawn_invulnerable_seconds": 0,
+    "hit_flash_seconds": 2,
     "lives": 5
   },
   "enemy": {
-    "size": 24,
+    "size": 35,
     "patrol_speed": 83,
     "chase_speed": 167,
     "chase_acceleration": 500,
     "arrive_distance": 5
+  },
+  "item": {
+    "ball": [24, 24],
+    "bomb": [28, 28],
+    "stun": [34, 24]
+  },
+  "mechanisms": {
+    "moving_platform_speed": 100,
+    "wall_speed": 160
+  },
+  "carry": {
+    "reach": 10,
+    "throw_speed_x": 520,
+    "throw_speed_y": 300,
+    "up_throw_speed": 1150,
+    "diagonal_throw_speed_x": 400,
+    "diagonal_throw_speed_y": 900,
+    "escape_presses": 3,
+    "escape_hop_speed": 450,
+    "throw_pose_seconds": 0.25
   },
   "physics": {
     "walk_speed": 248,
@@ -35,7 +57,8 @@
     "jump_hold_gravity": 1018,
     "gravity": 3364,
     "max_fall_speed": 660,
-    "jump_buffer_time": 0.12
+    "jump_buffer_time": 0.12,
+    "stomp_bounce_speed": 500
   },
   "spawn": {
     "blue_x": 100,
