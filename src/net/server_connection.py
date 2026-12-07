@@ -1,90 +1,48 @@
 """One connected client, as seen by the server.
 
-Each connection runs two small threads:
-- a reader that puts the client's messages into the server's shared inbox;
-- a writer that sends queued messages, so a slow or frozen client can never
-  stall the host's game loop.
-
-Only the game loop touches game state; these threads just move bytes in
-and out. (Positions go over UDP and don't pass through here.)
+Everything goes through the server's one UDP socket, so a connection is
+just the client's address, its reliable message channel (net/reliable.py)
+and when the server last heard from it. No threads: the server's game
+loop reads every packet and hands each one to the right connection.
 """
 
-import queue
-import socket
-import threading
+import time
 
 from net import protocol
-
-# How many unsent TCP messages a client may fall behind by before it gets
-# dropped (these are rare, so a client this far behind has stopped reading).
-OUTBOX_LIMIT = 120
+from net.reliable import ReliableChannel
 
 
 class ClientConnection:
-    def __init__(self, sock, address, inbox):
+    def __init__(self, udp_socket, address):
         self.id = None  # the player id, given by the server when it adds the player
-        self.address = address
-        self.alive = True
-
-        # UDP: the token this client puts in its packets so the server knows
-        # who sent them, and the address its packets come from (learned from
-        # the first one that arrives; snapshots are sent back there).
+        self.address = address  # (ip, port) the client's packets come from; snapshots go back there
+        # The token this client puts in its input and ping packets, so the
+        # server knows whose keys they are.
         self.udp_token = None
-        self.udp_address = None
-        self._sock = sock
-        self._inbox = inbox
-        self._outbox = queue.Queue(maxsize=OUTBOX_LIMIT)
-
-    def start(self):
-        threading.Thread(target=self._read_loop, daemon=True).start()
-        threading.Thread(target=self._write_loop, daemon=True).start()
+        self.last_heard = time.perf_counter()
+        self._socket = udp_socket
+        self.channel = ReliableChannel(self.send_packet)
 
     def send(self, message):
-        self.send_encoded(protocol.encode(message))
+        """Send a message (a dict) that must arrive (see net/reliable.py)."""
+        self.channel.send(message)
 
-    def send_encoded(self, data):
-        """Queue already-encoded bytes (used to encode a broadcast only once)."""
-        if not self.alive:
-            return
+    def send_packet(self, data):
+        """Send one UDP packet to this client (best effort)."""
         try:
-            self._outbox.put_nowait(data)
-        except queue.Full:
-            # The client has stopped reading; drop it rather than buffer forever.
-            self.close()
-
-    def close(self):
-        """Close the socket. The reader thread then reports the disconnect."""
-        if not self.alive:
-            return
-        self.alive = False
-        try:
-            self._sock.shutdown(socket.SHUT_RDWR)
+            self._socket.sendto(data, self.address)
         except OSError:
-            pass
-        self._sock.close()
+            pass  # if it's lost, a resend or the next frame's packet follows
 
-    def _read_loop(self):
-        reader = protocol.MessageReader()
-        try:
-            while True:
-                data = self._sock.recv(4096)
-                if not data:
-                    break  # the client closed the connection
-                for message in reader.feed(data):
-                    self._inbox.put((self, message))
-        except OSError:
-            pass
-        self.close()
-        # This is the only place a disconnect is reported, so it happens exactly once.
-        self._inbox.put((self, {"type": protocol.DISCONNECTED}))
+    def heard_from(self):
+        """Call whenever a packet arrives from this client."""
+        self.last_heard = time.perf_counter()
 
-    def _write_loop(self):
-        while self.alive:
-            try:
-                data = self._outbox.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            try:
-                self._sock.sendall(data)
-            except OSError:
-                self.close()
+    def timed_out(self):
+        """True once the client has been silent for CONNECTION_TIMEOUT seconds."""
+        return time.perf_counter() - self.last_heard > protocol.CONNECTION_TIMEOUT
+
+    def say_bye(self):
+        """Tell the client the host is leaving (a few times, in case one gets lost)."""
+        for _ in range(protocol.BYE_REPEATS):
+            self.send_packet(bytes([protocol.PACKET_BYE]))

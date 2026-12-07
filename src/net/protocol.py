@@ -1,15 +1,16 @@
 """The message formats shared by the host and the clients.
 
-Two channels are used:
+Everything goes over UDP, on one port. There are two kinds of traffic:
 
-TCP (reliable, ordered) for things that must arrive, sent as one JSON
-object per line ("newline-delimited JSON"):
+Messages: things that must arrive, as JSON dicts, sent through a
+ReliableChannel (net/reliable.py), which numbers them, resends them until
+they're acked, and hands them over in order:
 
   client -> host
     choose_character   {"character": "<character id>", "name": "<the player's name>"}
 
   host -> client
-    welcome            {"id", "team", "token", "udp_port"}   sent once on join
+    welcome            {"id", "team", "token"}   sent once on join
     roster             {"players": [{"id", "team", "character", "name", "is_host", "x", "y"}, ...]}
                        sent whenever someone joins, leaves or picks a character
     level              {"level": {"platforms", "enemies", "flag"}, "lobby"}   (core/level.py)
@@ -19,8 +20,8 @@ object per line ("newline-delimited JSON"):
                        after that many seconds everyone goes on to the next level
                        (next true) or back to the start of this one (next false)
 
-UDP (fast, may lose or reorder packets) for data sent every frame, packed as
-compact binary with the struct module:
+Packets sent every frame (fast, may be lost or reordered), packed as compact
+binary with the struct module:
 
   client -> host   input      the keys the player is holding (direction, jump, run, grab)
   host -> client   snapshot   the cameras, every player's position, facing, jump count, speed, on-ground flag,
@@ -29,19 +30,23 @@ compact binary with the struct module:
                               it is (where the moving platforms are), how far up each
                               retracting wall is and which pressure plates are pressed
 
-A lost UDP packet is simply replaced by the next one a frame later, so
-nothing ever stalls waiting for a resend (which is what TCP would do).
+A lost snapshot or input is simply replaced by the next one a frame later,
+so nothing ever stalls waiting for a resend.
 
-"connected" / "disconnected" are local-only events that the networking
-threads put in a queue; they are never sent over the network.
+Joining and leaving: a client sends "hello" packets until the host's
+welcome message arrives. Either side sends "bye" when it leaves; if that
+gets lost, the other side notices the silence after CONNECTION_TIMEOUT.
+"disconnected" is a local-only event (never sent) that tells the game the
+connection is gone.
+
+(Until 2026-12-07 the messages went over a TCP connection instead.)
 """
 
-import json
 import socket
 import struct
 
 # ----------------------------------------------------------------------
-# TCP messages (JSON)
+# Messages (JSON dicts, sent reliably: see net/reliable.py)
 # ----------------------------------------------------------------------
 
 WELCOME = "welcome"
@@ -49,39 +54,15 @@ ROSTER = "roster"
 CHOOSE_CHARACTER = "choose_character"
 LEVEL = "level"
 LEVEL_COMPLETE = "level_complete"
-CONNECTED = "connected"
 DISCONNECTED = "disconnected"
 
-
-def encode(message):
-    """Turn a message dict into the bytes sent over the TCP socket."""
-    return (json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8")
-
-
-class MessageReader:
-    """Rebuilds messages from a TCP byte stream.
-
-    TCP does not keep message boundaries: one recv() can return half a
-    message or several at once. Bytes are buffered until a full line
-    (one complete message) has arrived.
-    """
-
-    def __init__(self):
-        self._buffer = b""
-
-    def feed(self, data):
-        """Add received bytes and return every complete message in them."""
-        self._buffer += data
-        messages = []
-        while b"\n" in self._buffer:
-            line, self._buffer = self._buffer.split(b"\n", 1)
-            if not line.strip():
-                continue
-            try:
-                messages.append(json.loads(line))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                pass  # ignore a malformed message instead of crashing
-        return messages
+# Seconds without a single packet from the other side before the connection
+# counts as lost (both sides send something every frame, or at least twice a
+# second, so this only happens when one side has really gone).
+CONNECTION_TIMEOUT = 10.0
+CONNECT_TIMEOUT = 5.0  # seconds a client keeps saying hello before giving up
+HELLO_INTERVAL = 0.2  # seconds between a joining client's hello packets
+BYE_REPEATS = 3  # bye is sent a few times, in case one gets lost
 
 
 # ----------------------------------------------------------------------
@@ -94,6 +75,12 @@ PACKET_SNAPSHOT = 2
 # A client's ping (for the F3 overlay, net/stats.py): the host sends the same
 # packet straight back, and the time it took to return is the ping.
 PACKET_PING = 3
+# Joining, leaving and reliable messages (net/reliable.py). Hello and bye
+# are just the type byte.
+PACKET_HELLO = 4
+PACKET_MESSAGE = 5
+PACKET_ACK = 6
+PACKET_BYE = 7
 
 # struct format codes: "<" little-endian with no padding, B = uint8,
 # H = uint16, h = int16, I = uint32, b = int8, f = float32, ? = bool.

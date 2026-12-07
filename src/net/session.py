@@ -258,14 +258,15 @@ class ClientSession:
         if self.complete_time_left == 0:
             self.completed_by_id = None
 
-        # TCP messages: joining, roster changes, the level, disconnects
+        # Read the network (net/client.py), then handle what arrived.
+        self.net.update()
+        # Messages: joining, roster changes, the level, disconnects
         for message in self.net.poll():
             kind = message.get("type")
             if kind == protocol.WELCOME:
                 self.my_id = message["id"]
                 self.my_team = message["team"]
                 self._udp_token = message["token"]
-                self.net.set_udp_port(message["udp_port"])
             elif kind == protocol.ROSTER:
                 self._apply_roster(message["players"])
             elif kind == protocol.LEVEL:

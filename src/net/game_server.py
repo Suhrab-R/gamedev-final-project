@@ -4,7 +4,8 @@ There is no separate server program: the host's Game calls step() once per
 frame. The server owns the real Player objects. Every frame it moves each
 player using the keys they are holding, then sends every player's position
 to every client over UDP. Who is on which team, which character they picked
-and who is host is sent over TCP as a "roster" whenever it changes.
+and who is host is sent as a "roster" message whenever it changes
+(messages that must arrive go through net/reliable.py).
 
 The host's own player lives here too; its keys come straight from the host's
 keyboard (set_input) instead of over the network, and the host's screen draws
@@ -15,7 +16,7 @@ host gets a random team and after that teams alternate (blue, red, blue, ...
 or red, blue, red, ...).
 
 The server also owns the level (core/level.py): it sends it to every client
-over TCP when they join and whenever it changes (set_level), and it runs
+when they join and whenever it changes (set_level), and it runs
 the enemies' AI (entities/enemy.py) every frame after moving the players;
 their positions, AI states and kinds go out in the same snapshots. A
 player who lands on an enemy from above stomps it, like in Mario: the enemy
@@ -89,10 +90,8 @@ is gone for good (until the level starts over) once it falls down a pit or
 drifts off the left edge.
 """
 
-import queue
 import random
 import socket
-import threading
 
 from core.level import (
     ENEMY_KINDS, INFINITE, ITEM_KINDS, RUNNER, VIEW_MARGIN, all_platforms, flag_rect, platforms_at,
@@ -171,10 +170,7 @@ class GameServer:
         # The player hitbox size last frame, to notice it changing (see _follow_player_size).
         self._hitbox_size = None
 
-        # TCP messages from all client threads land here; only the game loop reads it.
-        self.inbox = queue.Queue()
-        self.listener = None  # TCP socket new clients connect to
-        self.udp = None  # UDP socket for inputs and snapshots
+        self.udp = None  # the one UDP socket for everything (see net/protocol.py)
         self.frame = 0  # number of steps so far; stamped on snapshots
         # For the F3 overlay (net/stats.py): input packets arriving from each
         # client (player id -> RateCounter), and what the snapshots cost to send.
@@ -184,6 +180,7 @@ class GameServer:
 
         self.players = {}  # player id -> Player (including the host's own player)
         self.connections = {}  # player id -> ClientConnection (remote players only)
+        self.connection_by_address = {}  # (ip, port) -> ClientConnection
         self.join_order = []  # player ids, oldest first
         self.player_id_by_token = {}  # UDP token -> player id
         self._next_id = 1
@@ -223,32 +220,23 @@ class GameServer:
     # ------------------------------------------------------------------
 
     def start(self):
-        """Open the network sockets. Raises OSError if the port is already in use."""
-        # TCP and UDP both use the same port number (they don't clash).
-        self.listener = socket.create_server(("", self.port))
-        try:
-            self.udp = protocol.make_udp_socket(self.port)
-        except OSError:
-            self.listener.close()
-            raise
-        threading.Thread(target=self._accept_loop, daemon=True).start()
+        """Open the network socket. Raises OSError if the port is already in use."""
+        self.udp = protocol.make_udp_socket(self.port)
         print(f"Hosting. Players join with the address  {get_lan_ip()}:{self.port}")
 
     def step(self, dt):
         """Run the server for one frame: read the network, move everyone, send positions."""
         dt = min(dt, MAX_STEP_DT)
-        self._process_inbox()
-        self._receive_inputs()
+        self._receive_packets()
+        self._check_connections()
         self._update(dt)
         self._send_snapshots()
         self.frame += 1
 
     def stop(self):
-        """Close everything. Clients see this as the host leaving."""
+        """Tell every client the host is leaving, and close the socket."""
         for connection in self.connections.values():
-            connection.close()
-        if self.listener is not None:
-            self.listener.close()
+            connection.say_bye()
         if self.udp is not None:
             self.udp.close()
 
@@ -300,9 +288,8 @@ class GameServer:
         self.enemy_brains.clear()
         self._create_enemies(level["enemies"])
         self._create_items()
-        data = protocol.encode(self._level_message())
         for connection in self.connections.values():
-            connection.send_encoded(data)
+            connection.send(self._level_message())
 
     def start_level(self, level):
         """Leave the lobby (or the last level) and start level from the
@@ -315,7 +302,7 @@ class GameServer:
         print(f"Starting a {level['mode']} level.")
 
     def _level_message(self):
-        """The TCP message that gives a client the level, and whether it's the lobby."""
+        """The message that gives a client the level, and whether it's the lobby."""
         return {"type": protocol.LEVEL, "level": self.level, "lobby": self.in_lobby}
 
     def place_player(self, player_id, x, y):
@@ -346,38 +333,10 @@ class GameServer:
     # One frame of the server
     # ------------------------------------------------------------------
 
-    def _accept_loop(self):
-        """Background thread: accept new clients and hand them to the game loop."""
-        while True:
-            try:
-                sock, address = self.listener.accept()
-            except OSError:
-                return  # listener was closed
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            connection = ClientConnection(sock, address, self.inbox)
-            # Queue the "connected" event before starting the reader thread so it
-            # is always processed before any message from this client.
-            self.inbox.put((connection, {"type": protocol.CONNECTED}))
-            connection.start()
-
-    def _process_inbox(self):
-        """Handle every TCP message that arrived since the last frame."""
-        while True:
-            try:
-                connection, message = self.inbox.get_nowait()
-            except queue.Empty:
-                return
-
-            kind = message.get("type")
-            if kind == protocol.CONNECTED:
-                self._add_remote_player(connection)
-            elif kind == protocol.DISCONNECTED:
-                self._remove_remote_player(connection.id)
-            elif kind == protocol.CHOOSE_CHARACTER:
-                self.choose_character(connection.id, message.get("character"), message.get("name", ""))
-
-    def _receive_inputs(self):
-        """Read every UDP input packet waiting and remember each player's held keys."""
+    def _receive_packets(self):
+        """Read every UDP packet waiting: new clients saying hello, messages
+        and acks (net/reliable.py), clients leaving, pings, and the keys
+        each player is holding."""
         while True:
             try:
                 data, address = self.udp.recvfrom(protocol.MAX_PACKET_SIZE)
@@ -385,8 +344,27 @@ class GameServer:
                 return  # nothing left to read
             except OSError:
                 continue  # a bad packet; skip it
+            if not data:
+                continue
 
-            if data and data[0] == protocol.PACKET_PING:
+            kind = data[0]
+            connection = self.connection_by_address.get(address)
+            if connection is not None:
+                connection.heard_from()
+            if kind == protocol.PACKET_HELLO:
+                if connection is None:  # (repeats from a client already in are ignored)
+                    self._add_remote_player(address)
+                continue
+            if kind in (protocol.PACKET_MESSAGE, protocol.PACKET_ACK):
+                if connection is not None:
+                    for message in connection.channel.receive(data):
+                        self._handle_message(connection, message)
+                continue
+            if kind == protocol.PACKET_BYE:
+                if connection is not None:
+                    self._remove_remote_player(connection.id)
+                continue
+            if kind == protocol.PACKET_PING:
                 # A client measuring its ping: send the packet straight back.
                 ping = protocol.unpack_ping(data)
                 if ping is not None and ping[0] in self.player_id_by_token:
@@ -395,28 +373,46 @@ class GameServer:
                     except OSError:
                         pass
                 continue
-            if not data or data[0] != protocol.PACKET_INPUT:
-                continue
-            unpacked = protocol.unpack_input(data)
-            if unpacked is None:
-                continue
-            token, sequence, input_x, input_y, jump_held, run_held, grab_held = unpacked
+            self._handle_input(data)
 
-            # The token tells us which player sent this packet.
-            player_id = self.player_id_by_token.get(token)
-            if player_id is None:
-                continue
-            self.connections[player_id].udp_address = address  # where to send snapshots
-            if player_id not in self.input_rates:
-                self.input_rates[player_id] = RateCounter()
-            self.input_rates[player_id].add()
+    def _handle_message(self, connection, message):
+        """A message from a client (see net/protocol.py)."""
+        if message.get("type") == protocol.CHOOSE_CHARACTER:
+            self.choose_character(connection.id, message.get("character"), message.get("name", ""))
 
-            # UDP can deliver packets out of order. Only a newer packet than the
-            # last one we used can change the held keys.
-            player = self.players[player_id]
-            if sequence > player.last_input_seq:
-                player.last_input_seq = sequence
-                apply_input(player, input_x, input_y, jump_held, run_held, grab_held)
+    def _check_connections(self):
+        """Resend messages still waiting for an ack, and drop clients that
+        have gone silent (left without their bye arriving)."""
+        for connection in list(self.connections.values()):
+            if connection.timed_out():
+                print(f"Player {connection.id} timed out.")
+                self._remove_remote_player(connection.id)
+            else:
+                connection.channel.resend_due()
+
+    def _handle_input(self, data):
+        """An input packet: remember the keys that player is holding."""
+        if data[0] != protocol.PACKET_INPUT:
+            return
+        unpacked = protocol.unpack_input(data)
+        if unpacked is None:
+            return
+        token, sequence, input_x, input_y, jump_held, run_held, grab_held = unpacked
+
+        # The token tells us which player sent this packet.
+        player_id = self.player_id_by_token.get(token)
+        if player_id is None:
+            return
+        if player_id not in self.input_rates:
+            self.input_rates[player_id] = RateCounter()
+        self.input_rates[player_id].add()
+
+        # UDP can deliver packets out of order. Only a newer packet than the
+        # last one we used can change the held keys.
+        player = self.players[player_id]
+        if sequence > player.last_input_seq:
+            player.last_input_seq = sequence
+            apply_input(player, input_x, input_y, jump_held, run_held, grab_held)
 
     def _update_poses(self, dt):
         """Pick what every player's sprite shows this frame (see
@@ -553,11 +549,10 @@ class GameServer:
             print(f"Player {winner.id} reached the flag: level complete.")
             self.completed_by = winner
             self.complete_time_left = LEVEL_COMPLETE_SECONDS
-            data = protocol.encode({"type": protocol.LEVEL_COMPLETE, "player": winner.id,
-                                    "team": winner.team, "seconds": LEVEL_COMPLETE_SECONDS,
-                                    "next": self.has_next_level})
+            message = {"type": protocol.LEVEL_COMPLETE, "player": winner.id, "team": winner.team,
+                       "seconds": LEVEL_COMPLETE_SECONDS, "next": self.has_next_level}
             for connection in self.connections.values():
-                connection.send_encoded(data)
+                connection.send(message)
 
     def _set_ground_speed(self, body, world_moves, obstacle_speed, flying=False):
         """Runner levels: tell the physics how fast what a player or item
@@ -945,23 +940,20 @@ class GameServer:
         packet = protocol.pack_snapshot(self.frame, cameras, in_game, enemies, items, mechanisms)
         self.snapshot_size = len(packet)
         for connection in self.connections.values():
-            if connection.udp_address is None:
-                continue  # this client hasn't sent a UDP packet yet
             try:
-                self.udp.sendto(packet, connection.udp_address)
+                self.udp.sendto(packet, connection.address)
                 self.bytes_sent.add(len(packet))
             except OSError:
                 pass  # UDP is best effort; the next snapshot follows next frame
 
     def _broadcast_roster(self):
-        """Tell every client (over TCP) who is in the game and on which team."""
+        """Tell every client who is in the game and on which team."""
         message = {
             "type": protocol.ROSTER,
             "players": [player.to_roster_dict() for player in self.players.values()],
         }
-        data = protocol.encode(message)  # encode once, send to everyone
         for connection in self.connections.values():
-            connection.send_encoded(data)
+            connection.send(message)
 
     # ------------------------------------------------------------------
     # Lives, moving platforms, pressure plates and retracting walls
@@ -1177,10 +1169,14 @@ class GameServer:
         self.join_order.append(player.id)
         return player
 
-    def _add_remote_player(self, connection):
+    def _add_remote_player(self, address):
+        """A new client said hello from address: give them a player and send
+        them everything they need (welcome, the level, who's playing)."""
+        connection = ClientConnection(self.udp, address)
         player = self._create_player()
         connection.id = player.id
         self.connections[player.id] = connection
+        self.connection_by_address[address] = connection
 
         # A random token identifies this player's UDP packets.
         token = random.getrandbits(32)
@@ -1194,17 +1190,16 @@ class GameServer:
             "id": player.id,
             "team": player.team,
             "token": token,
-            "udp_port": self.port,
         })
         connection.send(self._level_message())
         self._broadcast_roster()
-        print(f"Player {player.id} joined from {connection.address[0]}, team {player.team}.")
+        print(f"Player {player.id} joined from {address[0]}, team {player.team}.")
 
     def _remove_remote_player(self, player_id):
         if player_id not in self.connections:
             return
         connection = self.connections.pop(player_id)
-        connection.close()
+        self.connection_by_address.pop(connection.address, None)
         drop_everything(self.players[player_id], self.players, self.items)
         self.player_id_by_token.pop(connection.udp_token, None)
         self.input_rates.pop(player_id, None)

@@ -1,123 +1,120 @@
 """A client's connection to the host.
 
-TCP: a background thread connects and keeps reading, so the game loop never
-freezes waiting on the network. Received messages go into a queue that the
-game drains once per frame with poll().
+Everything goes over one non-blocking UDP socket (see net/protocol.py), and
+nothing here ever waits: ClientSession calls update() once per frame, which
+reads every packet that has arrived and sends whatever is due.
 
-UDP: a non-blocking socket. The game sends a commands packet every frame with
-send_udp() and reads any waiting snapshots with poll_udp(); neither call ever
-waits.
+Joining: the client sends "hello" packets until the host's welcome message
+arrives (or gives up after CONNECT_TIMEOUT). Messages that must arrive go
+through a ReliableChannel (net/reliable.py). The connection counts as lost
+if the host says bye, or goes silent for CONNECTION_TIMEOUT seconds.
 """
 
-import queue
 import socket
-import threading
+import time
 
 from net import protocol
-
-CONNECT_TIMEOUT = 5.0  # seconds
+from net.reliable import ReliableChannel
 
 
 class NetworkClient:
     def __init__(self, address, port):
         self.address = address
         self.port = port
-        self.connected = False
-        self._sock = None
-        self._incoming = queue.Queue()
-
+        self.connected = False  # True once the first message from the host has arrived
         self._udp = protocol.make_udp_socket()
-        self._udp_target = None  # (server ip, udp port), known after the welcome message
-
-        threading.Thread(target=self._run, daemon=True).start()
-
-    # ------------------------------------------------------------------
-    # TCP
-    # ------------------------------------------------------------------
-
-    def _run(self):
-        """Background thread: connect, then read messages until the connection ends."""
+        self._target = None  # (host ip, port)
+        self._channel = ReliableChannel(self._send_packet)
+        self._messages = []  # messages (dicts) received since the last poll()
+        self._packets = []  # snapshots and ping replies received since the last poll_udp()
+        self._started = time.perf_counter()
+        self._last_heard = self._started
+        self._next_hello = 0.0
+        self._gone = False  # the connection has ended (DISCONNECTED was reported)
         try:
-            sock = socket.create_connection((self.address, self.port), timeout=CONNECT_TIMEOUT)
-            sock.settimeout(None)
-            # Send small messages immediately instead of batching them (lower latency).
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            self._sock = sock
-            self.connected = True
-
-            reader = protocol.MessageReader()
-            while True:
-                data = sock.recv(4096)
-                if not data:
-                    break  # the server closed the connection
-                for message in reader.feed(data):
-                    self._incoming.put(message)
+            self._target = (socket.gethostbyname(address), port)
         except OSError:
-            pass
+            self._disconnect(f"Could not find a computer called {address}.")
 
-        if self.connected:
-            reason = "Lost connection to the host."
-        else:
-            reason = f"Could not connect to a game hosted at {self.address}:{self.port}."
-        self.connected = False
-        self._incoming.put({"type": protocol.DISCONNECTED, "reason": reason})
-
-    def send(self, message):
-        """Send a TCP message to the server. Does nothing if not connected."""
-        if not self.connected:
+    def update(self):
+        """Call once per frame: read every packet waiting, say hello while
+        joining, resend unacked messages and notice a lost connection."""
+        if self._gone:
             return
-        try:
-            self._sock.sendall(protocol.encode(message))
-        except OSError:
-            pass  # the reader thread will notice and report the disconnect
-
-    def poll(self):
-        """Return every TCP message received since the last call."""
-        messages = []
-        while True:
-            try:
-                messages.append(self._incoming.get_nowait())
-            except queue.Empty:
-                return messages
-
-    # ------------------------------------------------------------------
-    # UDP
-    # ------------------------------------------------------------------
-
-    def set_udp_port(self, udp_port):
-        """Called when the welcome message says which port the server's UDP uses."""
-        try:
-            server_ip = socket.gethostbyname(self.address)
-        except OSError:
-            return
-        self._udp_target = (server_ip, udp_port)
-
-    def send_udp(self, data):
-        if self._udp_target is None:
-            return
-        try:
-            self._udp.sendto(data, self._udp_target)
-        except OSError:
-            pass  # UDP is best effort; the next packet follows next frame
-
-    def poll_udp(self):
-        """Return every UDP packet from the server received since the last call."""
-        packets = []
+        now = time.perf_counter()
         while True:
             try:
                 data, sender = self._udp.recvfrom(protocol.MAX_PACKET_SIZE)
             except BlockingIOError:
-                return packets  # nothing left to read
+                break  # nothing left to read
             except OSError:
                 continue  # a bad packet; skip it
-            if self._udp_target is not None and sender[0] == self._udp_target[0]:
-                packets.append(data)
+            if not data or sender[0] != self._target[0]:
+                continue  # not from the host
+            self._last_heard = now
+            kind = data[0]
+            if kind in (protocol.PACKET_MESSAGE, protocol.PACKET_ACK):
+                messages = self._channel.receive(data)
+                if messages:
+                    self.connected = True
+                self._messages += messages
+            elif kind == protocol.PACKET_BYE:
+                self._disconnect("The host left the game.")
+                return
+            else:
+                self._packets.append(data)
+
+        if not self.connected:
+            if now - self._started > protocol.CONNECT_TIMEOUT:
+                self._disconnect(f"Could not connect to a game hosted at {self.address}:{self.port}.")
+                return
+            if now >= self._next_hello:
+                self._next_hello = now + protocol.HELLO_INTERVAL
+                self._send_packet(bytes([protocol.PACKET_HELLO]))
+        elif now - self._last_heard > protocol.CONNECTION_TIMEOUT:
+            self._disconnect("Lost connection to the host.")
+            return
+        self._channel.resend_due()
+
+    def _disconnect(self, reason):
+        """Report the connection as gone (once)."""
+        if self._gone:
+            return
+        self._gone = True
+        self.connected = False
+        self._messages.append({"type": protocol.DISCONNECTED, "reason": reason})
+
+    def _send_packet(self, data):
+        if self._target is None or self._gone:
+            return
+        try:
+            self._udp.sendto(data, self._target)
+        except OSError:
+            pass  # UDP is best effort; a resend or the next frame's packet follows
+
+    def send(self, message):
+        """Send a message (a dict) that must arrive (see net/reliable.py)."""
+        if not self._gone:
+            self._channel.send(message)
+
+    def poll(self):
+        """Return every message received since the last call (plus DISCONNECTED if the connection ended)."""
+        messages, self._messages = self._messages, []
+        return messages
+
+    def send_udp(self, data):
+        """Send one every-frame packet (input, ping) to the host."""
+        self._send_packet(data)
+
+    def poll_udp(self):
+        """Return every snapshot and ping reply received since the last call."""
+        packets, self._packets = self._packets, []
+        return packets
 
     def close(self):
-        if self._sock is not None:
-            try:
-                self._sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            self._sock.close()
+        """Tell the host we're leaving (a few times, in case one gets lost) and close the socket."""
+        if not self._gone:
+            for _ in range(protocol.BYE_REPEATS):
+                self._send_packet(bytes([protocol.PACKET_BYE]))
+            self._gone = True
         self._udp.close()

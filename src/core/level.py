@@ -61,7 +61,7 @@ are placed along the course. A runner level also has:
                pushes you along). false (the default): only the obstacles
                move, and players move at speeds on the screen.
 
-Only the host reads the file. It sends the level to every client over TCP, so
+Only the host reads the file. It sends the level to every client in a message, so
 everyone plays the same level even if their own copy of the file differs.
 """
 

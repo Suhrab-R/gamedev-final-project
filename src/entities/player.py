@@ -202,7 +202,7 @@ class Player:
         return self.character is not None and self.lives > 0
 
     def to_roster_dict(self):
-        """The fields sent over TCP in a roster message."""
+        """The fields sent in a roster message."""
         return {
             "id": self.id,
             "team": self.team,
