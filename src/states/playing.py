@@ -9,7 +9,9 @@ character's head on it).
 
 ESC opens the pause menu (ui/menu.py PauseMenu): continue, settings or how
 to play (those screens come back here, the run still paused) or quit to
-the title screen. Reaching the flag goes to the win screen with the run's time.
+the title screen. R restarts the run straight away: back to the bottom with
+the stopwatch at 0. Both keys are shown under the stopwatch. Reaching the
+flag goes to the win screen with the run's time.
 
 Sound: after each step this plays the sounds the world asked for
 (world.sound_events, see core/world.py) and the footsteps (_play_footsteps).
@@ -33,12 +35,20 @@ from ui.draw import (
     BACKGROUND_COLOR, MUTED_TEXT_COLOR, PLAYER_COLORS, TEXT_COLOR,
     draw_cannon, draw_enemy, draw_item, draw_level, draw_progress_bar, draw_sky, format_time, make_clouds,
 )
-from ui.menu import PauseMenu, draw_panel
-from ui.text import draw_text_centered
+from ui.menu import KEY_HEIGHT, PauseMenu, draw_keycap, draw_panel, keycap_width
+from ui.text import draw_text_centered, draw_text_outlined, measure_text
 
 # The stopwatch's box in the top-left corner.
 TIMER_X, TIMER_Y = 20, 18
-TIMER_WIDTH, TIMER_HEIGHT = 150, 84
+TIMER_WIDTH, TIMER_HEIGHT = 166, 84
+
+# The key hints under the stopwatch, straight on the sky: (key, what it does).
+KEY_HINTS = (("ESC", "Pause"), ("R", "Restart"))
+HINTS_GAP = 16  # between the stopwatch's box and the first row
+HINTS_ROW_HEIGHT = 44
+HINTS_TEXT_SIZE = 22
+HINTS_LABEL_X = 76  # where the labels start, from the stopwatch's left edge (past the widest key)
+HINTS_OUTLINE_COLOR = Color(255, 255, 255, 255)  # keeps the labels readable over clouds and platforms
 
 # Footsteps: one every STEP_LENGTH pixels the player moves on the screen
 # while running (two per run cycle, ui/animation.py), but never closer
@@ -46,7 +56,10 @@ TIMER_WIDTH, TIMER_HEIGHT = 150, 84
 STEP_LENGTH = CYCLE_DISTANCE / 2
 MIN_STEP_GAP = 0.085
 
-# The progress bar runs from this far down the screen to this far up (fractions of its height).
+# The progress bar runs from PROGRESS_BAR_TOP pixels down the screen (below
+# the stopwatch and key hints, leaving room for its little flag) to
+# PROGRESS_BAR_MARGIN of the screen height up from the bottom.
+PROGRESS_BAR_TOP = 270
 PROGRESS_BAR_MARGIN = 0.17
 PROGRESS_BAR_X = 34  # its middle, from the left edge of the screen
 
@@ -131,6 +144,14 @@ class PlayingState(GameState):
             game.back_to_title()
             return
         if self.pause_menu.open:
+            return
+        if is_key_pressed(KeyboardKey.KEY_R):
+            # Restart: a brand new run of the level (the music carries on).
+            restart = PlayingState(game)
+            if restart.load_error is None:
+                game.states.change(restart)
+            else:
+                game.show_notice(restart.load_error)  # the level file is broken: keep this run
             return
         world.set_input(*self._read_input())
         self.editor.update(dt)
@@ -262,7 +283,21 @@ class PlayingState(GameState):
         middle = TIMER_X + TIMER_WIDTH / 2
         draw_text_centered("TIME", middle, TIMER_Y + 8, 20, MUTED_TEXT_COLOR, bold=True)
         draw_text_centered(format_time(self.world.run_time), middle, TIMER_Y + 30, 46, TEXT_COLOR, bold=True)
+        self._draw_key_hints()
         self._draw_progress()
+
+    def _draw_key_hints(self):
+        """[ESC] Pause and [R] Restart under the stopwatch (no box: the
+        labels have a thin white outline instead, to stand out from the sky)."""
+        row_top = TIMER_Y + TIMER_HEIGHT + HINTS_GAP
+        for key, label in KEY_HINTS:
+            # Each key centered in the space before the labels, so they line up.
+            key_x = TIMER_X + (HINTS_LABEL_X - keycap_width(key)) / 2 + 2
+            draw_keycap(int(key_x), row_top, key)
+            label_center = TIMER_X + HINTS_LABEL_X + measure_text(label, HINTS_TEXT_SIZE, bold=True) / 2
+            draw_text_outlined(label, label_center, row_top + (KEY_HEIGHT - HINTS_TEXT_SIZE) / 2,
+                               HINTS_TEXT_SIZE, TEXT_COLOR, HINTS_OUTLINE_COLOR, 2)
+            row_top += HINTS_ROW_HEIGHT
 
     def _draw_progress(self):
         """The progress bar on the left: how far the player has climbed from
@@ -283,6 +318,5 @@ class PlayingState(GameState):
         progress = min(max((start - (player.y + height)) / (start - goal), 0.0), 1.0)
         frames = game.assets.character_frames_for(player.character, player.color)
         head = frames["idle"] if frames is not None else None
-        margin = game.screen_height * PROGRESS_BAR_MARGIN
-        draw_progress_bar(PROGRESS_BAR_X, margin, game.screen_height - margin, progress, head,
-                          PLAYER_COLORS[player.color])
+        bottom = game.screen_height * (1 - PROGRESS_BAR_MARGIN)
+        draw_progress_bar(PROGRESS_BAR_X, PROGRESS_BAR_TOP, bottom, progress, head, PLAYER_COLORS[player.color])

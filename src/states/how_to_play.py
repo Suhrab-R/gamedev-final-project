@@ -18,8 +18,8 @@ from core.state_machine import GameState
 from states.playing import PlayingState
 from states.title import HINT_COLOR, TITLE_COLOR, TITLE_OUTLINE_COLOR
 from ui.draw import draw_flag
-from ui.menu import (BUTTON_OUTLINE_COLOR, BUTTON_TEXT_COLOR, MENU_GROUND_HEIGHT,
-                     draw_menu_background, draw_menu_box, draw_panel)
+from ui.menu import (BUTTON_OUTLINE_COLOR, BUTTON_TEXT_COLOR, KEY_HEIGHT, MENU_GROUND_HEIGHT,
+                     draw_keycap, draw_menu_background, draw_menu_box, draw_panel, keycap_width)
 from ui.text import draw_text, draw_text_centered, draw_text_outlined, measure_text
 
 BOX_WIDTH = 420
@@ -62,15 +62,9 @@ CARD_TEXT_SIZE = 22
 CARD_TEXT_COLOR = Color(70, 85, 115, 255)
 LINE_HEIGHT = 27  # pixels from one line of the description to the next
 
-# Keycaps: a rounded white key on a darker base, so it looks pressed-in-able.
-KEY_HEIGHT = 32
-KEY_PADDING = 11  # pixels of key on each side of its letters
-KEY_TEXT_SIZE = 20
+# Rows of keycaps (ui/menu.py draw_keycap)
 KEY_GAP = 6  # between two keys in one row
 KEY_ROW_HEIGHT = 40  # from one row of keys to the next
-KEY_COLOR = Color(255, 255, 255, 255)
-KEY_BASE_COLOR = Color(170, 180, 200, 255)
-KEY_DEPTH = 4  # how far the darker base shows below the key
 
 
 class HowToPlayState(GameState):
@@ -159,27 +153,15 @@ class HowToPlayState(GameState):
             line_y += LINE_HEIGHT
 
 
-def _key_width(key):
-    """How wide the keycap for this key's name is."""
-    return int(measure_text(key, KEY_TEXT_SIZE, bold=True)) + 2 * KEY_PADDING
-
-
 def _draw_key_row(keys, label, center_x, top):
     """A row like [A] [D] move, centered on center_x with its top at top."""
     label_gap = 10  # between the last key and the label
-    width = (sum(_key_width(key) for key in keys) + KEY_GAP * (len(keys) - 1)
+    width = (sum(keycap_width(key) for key in keys) + KEY_GAP * (len(keys) - 1)
              + label_gap + measure_text(label, CARD_TEXT_SIZE))
     x = int(center_x - width / 2)
     for key in keys:
-        key_width = _key_width(key)
-        # The darker base first, a few pixels lower, then the white key on it.
-        draw_rectangle_rounded(Rectangle(x, top + KEY_DEPTH, key_width, KEY_HEIGHT), 0.3, 6, KEY_BASE_COLOR)
-        key_box = Rectangle(x, top, key_width, KEY_HEIGHT)
-        draw_rectangle_rounded(key_box, 0.3, 6, KEY_COLOR)
-        draw_rectangle_rounded_lines_ex(key_box, 0.3, 6, 2, BUTTON_OUTLINE_COLOR)
-        draw_text_centered(key, x + key_width / 2, top + (KEY_HEIGHT - KEY_TEXT_SIZE) / 2,
-                           KEY_TEXT_SIZE, BUTTON_TEXT_COLOR, bold=True)
-        x += key_width + KEY_GAP
+        draw_keycap(x, top, key)
+        x += keycap_width(key) + KEY_GAP
     x += label_gap - KEY_GAP
     draw_text(label, x, top + (KEY_HEIGHT - CARD_TEXT_SIZE) / 2 + 1, CARD_TEXT_SIZE, CARD_TEXT_COLOR)
 

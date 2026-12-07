@@ -9,7 +9,7 @@ picks one, ESC goes back. Each makes a little sound (core/audio.py):
 from pyray import *
 
 from ui.draw import GROUND_COLOR, GROUND_TOP_COLOR, MUTED_TEXT_COLOR, TEXT_COLOR, draw_sky, make_clouds
-from ui.text import draw_text_centered
+from ui.text import draw_text_centered, measure_text
 
 # Buttons: white with dark text; the selected one is a warm yellow (like the
 # sun), a little bigger, with dark brown text.
@@ -68,6 +68,34 @@ def draw_menu_box(x, y, width, height, label, selected):
     font_size = 34 if selected else 30
     draw_text_centered(label, x + width / 2, y + height / 2 - font_size / 2, font_size,
                        SELECTED_TEXT_COLOR if selected else BUTTON_TEXT_COLOR, bold=True)
+
+
+# Keycaps (a key's name on a little key, e.g. [ESC]): a rounded white key on
+# a darker base, so it looks like it can be pressed. Used by the how-to-play
+# cards and the game screen's key hints.
+KEY_HEIGHT = 32
+KEY_PADDING = 11  # pixels of key on each side of its letters
+KEY_TEXT_SIZE = 20
+KEY_COLOR = Color(255, 255, 255, 255)
+KEY_BASE_COLOR = Color(170, 180, 200, 255)
+KEY_DEPTH = 4  # how far the darker base shows below the key
+
+
+def keycap_width(key):
+    """How wide the keycap for this key's name is."""
+    return int(measure_text(key, KEY_TEXT_SIZE, bold=True)) + 2 * KEY_PADDING
+
+
+def draw_keycap(x, top, key):
+    """Draw one keycap with its top-left corner at (x, top)."""
+    width = keycap_width(key)
+    # The darker base first, a few pixels lower, then the white key on it.
+    draw_rectangle_rounded(Rectangle(x, top + KEY_DEPTH, width, KEY_HEIGHT), 0.3, 6, KEY_BASE_COLOR)
+    key_box = Rectangle(x, top, width, KEY_HEIGHT)
+    draw_rectangle_rounded(key_box, 0.3, 6, KEY_COLOR)
+    draw_rectangle_rounded_lines_ex(key_box, 0.3, 6, 2, BUTTON_OUTLINE_COLOR)
+    draw_text_centered(key, x + width / 2, top + (KEY_HEIGHT - KEY_TEXT_SIZE) / 2, KEY_TEXT_SIZE,
+                       BUTTON_TEXT_COLOR, bold=True)
 
 
 def move_selection(selected, count, audio):

@@ -24,6 +24,15 @@ FONT_SIZES = (24, 48, 96, 160)  # the sizes each font is loaded at (pixels)
 # Extra space between letters, as a fraction of the text size.
 LETTER_SPACING = 0.02
 
+# The characters loaded from the font: the usual 95 ASCII ones (space to ~)
+# plus a dotless i, so the title can put a green ball where the i's dot goes
+# (states/title.py). Other characters would draw as "?".
+DOTLESS_I = "ı"
+CHARACTERS = [chr(code) for code in range(32, 127)] + [DOTLESS_I]
+# A C array of their code numbers for raylib, kept in this variable so it
+# stays alive (an array made inline would be freed before raylib reads it).
+_CODEPOINTS = rl.ffi.new("int[]", [ord(character) for character in CHARACTERS])
+
 # (bold, size) -> Font, filled by load_fonts(). Empty = raylib's built-in font.
 _fonts = {}
 
@@ -37,7 +46,7 @@ def load_fonts():
             print(f"Font missing, using the built-in one: {path}")
             continue
         for size in FONT_SIZES:
-            font = rl.load_font_ex(str(path), size, None, 0)  # None, 0 = the usual 95 ASCII characters
+            font = rl.load_font_ex(str(path), size, rl.ffi.cast("int *", _CODEPOINTS), len(CHARACTERS))
             # Smooth scaling, so letters drawn a bit smaller than loaded stay clean.
             rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
             _fonts[(bold, size)] = font
