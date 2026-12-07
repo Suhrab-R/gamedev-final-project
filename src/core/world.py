@@ -54,6 +54,11 @@ needs it can still be finished; one resting on a platform below the view
 stays where it is.
 
 Reaching the flag wins: finished becomes True and the run's time stops.
+
+Sounds: the world doesn't play sounds itself. When something worth hearing
+happens (a jump, a stomp, a wall starting to move...) it adds that sound's
+name (core/audio.py SOUNDS) to sound_events, and the playing screen plays
+and clears them after every step. Things off screen make no sound.
 """
 
 from core.level import (
@@ -92,6 +97,10 @@ CAMERA_CATCH_UP = 8.0
 # it (if it's over the plate and standing on something).
 PLATE_REACH = 2
 
+# A ball only makes a landing sound if it hits the ground at least this fast
+# (px/s), so one rolling off a tiny step or set down gently stays quiet.
+ITEM_LAND_SOUND_SPEED = 150
+
 
 class World:
     def __init__(self, settings, level, character, color):
@@ -126,6 +135,8 @@ class World:
         # player has reached the flag (the stopwatch stops then).
         self.run_time = 0.0
         self.finished = False
+        # Names of the sounds to play for this step (see the top of this file).
+        self.sound_events = []
         # The player hitbox size last frame, to notice it changing (see _follow_player_size).
         self._hitbox_size = None
         self.set_level(level)
@@ -153,6 +164,7 @@ class World:
         self.wall_raised = [1.0] * len(level["walls"])
         self.wall_speeds = [0.0] * len(level["walls"])  # how fast each wall's top moves (see _move_walls)
         self.plates_pressed = [False] * len(level["plates"])
+        self._walls_going_back = set()  # walls going back last frame (to hear them start moving)
         self.spawn_timers = [0.0] * len(level["spawners"])
         self.scroll_x = min(self.scroll_x, self._scroll_end())
         self._create_enemies()
@@ -234,11 +246,19 @@ class World:
         # Where the player's feet were before they move, to tell a stomp
         # (coming down onto an enemy from above) from walking into it.
         feet_before = box_top + box_height
+        jumps_before = player.jump_count
         step_player(player, dt, self._physics_settings(player_in_scroller), platforms)
+        if player.jump_count != jumps_before:
+            self.sound_events.append("jump")
 
         # Picking up, carrying and throwing (entities/carry.py), now that the
         # player has moved, then the items nobody is holding.
+        carrying_before = player.carrying
         update_carrying(player, self.items, self.settings, platforms)
+        if carrying_before is None and player.carrying is not None:
+            self.sound_events.append("pick_up")
+        elif carrying_before is not None and player.carrying is None:
+            self.sound_events.append("throw")
         self._update_items(dt, platforms_now)
         self._update_camera(dt)
 
@@ -256,6 +276,7 @@ class World:
             self.run_time += dt
             if self._player_at_flag():
                 self.finished = True
+                self.sound_events.append("flag")
 
     def _physics_settings(self, in_scroller):
         """settings.json with the level's own "physics" values on top, and
@@ -316,6 +337,10 @@ class World:
                 target = player.y - screen_height * CAMERA_BAND_BOTTOM  # below it: go down
         target = min(0.0, target)  # never below the bottom of the level
         self.camera_y += (target - self.camera_y) * min(1.0, CAMERA_CATCH_UP * dt)
+
+    def _on_screen(self, y, height=0.0):
+        """True if something from world y down to y + height is (partly) in view."""
+        return y + height >= self.camera_y and y <= self.camera_y + self.settings["world"]["height"]
 
     def _scroll_end(self):
         """How far the scroller section's course scrolls in total (0 without one)."""
@@ -412,12 +437,16 @@ class World:
         """A plate is pressed while the player or an item stands on it: on
         the ground, bottom at the plate's top, overlapping it sideways."""
         bodies = self._bodies()
+        before = self.plates_pressed
         self.plates_pressed = []
-        for plate in self.level["plates"]:
+        for index, plate in enumerate(self.level["plates"]):
             pressed = any(on_ground and abs(top + height - plate["y"]) <= PLATE_REACH
                           and x < plate["x"] + plate["width"] and x + width > plate["x"]
                           for x, top, width, height, on_ground in bodies)
             self.plates_pressed.append(pressed)
+            # A click when it goes down or comes back up.
+            if index < len(before) and pressed != before[index] and self._on_screen(plate["y"]):
+                self.sound_events.append("plate_down" if pressed else "plate_up")
 
     def _move_walls(self, dt):
         """Every wall linked to a pressed plate goes back (down, or sideways
@@ -440,6 +469,13 @@ class World:
             # The fraction of the way it moves this frame, at wall_speed px/s.
             step = self.settings["mechanisms"]["wall_speed"] * dt / travel if travel > 0 else 1.0
             before = self.wall_raised[index]
+            # A sound when it starts going back, or starts coming out again
+            # (not when it's already all the way there).
+            if self._on_screen(wall["y"], wall["height"]):
+                if index in lowered and index not in self._walls_going_back and before > 0:
+                    self.sound_events.append("wall_open")
+                elif index not in lowered and index in self._walls_going_back and before < 1:
+                    self.sound_events.append("wall_close")
             if index in lowered:
                 self.wall_raised[index] = max(0.0, before - step)
             else:
@@ -453,6 +489,7 @@ class World:
                     if rider.on_ground and rider.standing_on == first_wall + index:
                         rider.y += top_moved
             self.wall_speeds.append(top_speed)
+        self._walls_going_back = lowered
 
     # ------------------------------------------------------------------
     # Items
@@ -477,7 +514,11 @@ class World:
             view_top = item.y - world["height"] / 2
             platforms = platforms_in_view(platforms_now, view_top, world["width"], world["height"])
             physics = self._physics_settings(self.in_scroller(item.y, size[1]))
+            was_on_ground, fall_speed = item.on_ground, item.vy
             step_item(item, dt, physics, size, platforms)
+            if (item.on_ground and not was_on_ground and fall_speed >= ITEM_LAND_SOUND_SPEED
+                    and self._on_screen(item.y, size[1])):
+                self.sound_events.append("ball_land")
             if not item.on_ground and item.y > self.camera_y + world["height"]:
                 # Falling out of the bottom of the view: back to its start spot.
                 _put_item_back(item)
@@ -521,6 +562,7 @@ class World:
                            x=walker_spawn_x(spawner, size) - size / 2, y=spawner["y"] - size,
                            direction=spawner["direction"])
             self.enemies[walker.id] = walker
+            self.sound_events.append("spawn")  # (spawners only work on screen, see above)
 
     def _update_walkers(self, dt, platforms_now):
         """Move every walker on (see the top of this file), deleting the ones
@@ -555,6 +597,7 @@ class World:
                 self.enemy_brains.pop(enemy.id, None)
                 del self.enemies[enemy.id]
                 self._bounce_off(enemy)
+                self.sound_events += ["stomp", "stomp_bounce"]
                 return  # one stomp per frame (the bounce moved them off it)
 
     def _bounce_off(self, enemy):
@@ -585,6 +628,7 @@ class World:
         for enemy in self.enemies.values():
             if rects_overlap(player.x, top, width, height, enemy.x, enemy.y, enemy.size, enemy.size):
                 self._knock_back(enemy)
+                self.sound_events.append("hit")
                 return
 
     def _knock_back(self, enemy):

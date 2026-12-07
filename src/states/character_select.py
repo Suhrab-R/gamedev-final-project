@@ -40,10 +40,12 @@ class CharacterSelectState(GameState):
     def update(self, dt):
         game = self.game
         if is_key_pressed(KeyboardKey.KEY_ESCAPE):
+            game.audio.play("menu_back")
             game.back_to_title()
             return
 
         count = len(game.characters)
+        before = (self.column, self.row)
         if is_key_pressed(KeyboardKey.KEY_LEFT) or is_key_pressed(KeyboardKey.KEY_A):
             self.column = (self.column - 1) % count
         if is_key_pressed(KeyboardKey.KEY_RIGHT) or is_key_pressed(KeyboardKey.KEY_D):
@@ -51,7 +53,10 @@ class CharacterSelectState(GameState):
         if (is_key_pressed(KeyboardKey.KEY_UP) or is_key_pressed(KeyboardKey.KEY_W)
                 or is_key_pressed(KeyboardKey.KEY_DOWN) or is_key_pressed(KeyboardKey.KEY_S)):
             self.row = 1 - self.row  # only two rows, so up and down both switch
+        if (self.column, self.row) != before:
+            game.audio.play("menu_move")
         if is_key_pressed(KeyboardKey.KEY_ENTER) or is_key_pressed(KeyboardKey.KEY_SPACE):
+            game.audio.play("menu_select")
             game.character_index = self.column
             game.color = COLORS[self.row]
             game.states.change(HowToPlayState(game))

@@ -8,3 +8,6 @@ venv/
 
 # PyCharm project settings
 .idea/
+
+# The player's saved volume levels (written by the game, see src/core/settings.py)
+data/volume.json

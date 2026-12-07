@@ -90,7 +90,7 @@
     {"x": 1220, "y": -2280, "direction": -1, "interval": 1.5},
     {"x": 560, "y": -5920, "direction": -1, "interval": 3.0}
   ],
-  "flag": {"x": 660, "y": -6780},
+  "flag": {"x": 1220, "y": -6640},
   "scroller": {
     "floor_y": -6520,
     "height": 400,

@@ -1,5 +1,8 @@
 """The win screen, after the player reaches the flag: the run's time.
-ENTER goes back to the title screen."""
+ENTER goes back to the title screen.
+
+The music stops while the flag's sound (played as the player touches it)
+finishes, then the menu music starts after QUIET_SECONDS."""
 
 from pyray import *
 
@@ -13,15 +16,24 @@ WIN_COLOR = Color(255, 205, 60, 255)  # gold
 PANEL_WIDTH = 520
 PANEL_HEIGHT = 200
 PANEL_TOP = 400
+QUIET_SECONDS = 4.0  # the flag's sound is about 3.5 s long
 
 
 class WinState(GameState):
     def __init__(self, game, run_time):
         super().__init__(game)
         self.run_time = run_time  # seconds the run took
+        self.time_here = 0.0  # seconds since this screen opened
+
+    @property
+    def music(self):
+        """Silence while the flag's sound plays, then the menu music."""
+        return "menu" if self.time_here >= QUIET_SECONDS else None
 
     def update(self, dt):
+        self.time_here += dt
         if is_key_pressed(KeyboardKey.KEY_ENTER):
+            self.game.audio.play("menu_select")
             self.game.back_to_title()
 
     def render(self):

@@ -1,10 +1,11 @@
-"""Loads the game's pictures and sounds from assets/ once, at startup.
+"""Loads the game's pictures from assets/ once, at startup.
+(Sounds and music: core/audio.py.)
 
 Everything is loaded a single time when the window opens and shared by
 every screen and every player that uses it, instead of being loaded each
-time it's drawn or played. Textures need the window (OpenGL) and sounds the
-audio device opened first, so Game.run() creates this right after opening
-both, and unload() frees them all before they close.
+time it's drawn. Textures need the window (OpenGL) opened first, so
+Game.run() creates this right after opening it, and unload() frees them all
+before it closes.
 
 Sprite files (one set of frames per character per color, one picture per enemy kind):
     assets/sprites/characters/<character id>/<character id>_<color>_<frame>.png
@@ -13,6 +14,8 @@ Sprite files (one set of frames per character per color, one picture per enemy k
     assets/sprites/enemies/<enemy name>/<enemy name>_idle.png
         e.g. enemies/goblin/goblin_idle.png (see ENEMY_SPRITES below)
     assets/sprites/effects/exclamation.png  (over a chaser that is chasing)
+    assets/sprites/how_to_play/<card>.png  (the how-to-play cards' pictures,
+        see HOW_TO_PLAY_PICTURES below)
 Every character needs its idle frame; any other frame that's missing is
 drawn as the idle one instead (see ui/animation.py).
 Every sprite faces RIGHT; the game mirrors it to face left.
@@ -44,10 +47,9 @@ ENEMY_SPRITES = {
     "walker": "goblin",
 }
 
-# Sound name (used in code) -> file in assets/. Empty for now: the game
-# already asks for a "jump" sound on every jump (states/playing.py), so
-# adding e.g. "jump": "audio/jump.wav" here is all a jump sound needs.
-SOUND_FILES = {}
+# The pictures on the how-to-play screen's cards (states/how_to_play.py),
+# one per card, all the same square size (240 x 240) so they're drawn 1:1.
+HOW_TO_PLAY_PICTURES = ("move", "enemies", "green_balls", "gaps", "flag")
 
 
 class Assets:
@@ -99,14 +101,13 @@ class Assets:
         # The red "!" drawn over a chaser while it chases someone.
         self.chase_alert = self._load_texture(SPRITES_DIR / "effects" / "exclamation.png")
 
-        # Sound name -> Sound, loaded once and played whenever needed.
-        self.sounds = {}
-        for name, file_name in SOUND_FILES.items():
-            sound = load_sound(str(ASSETS_DIR / file_name))
-            if sound.frameCount == 0:
-                print(f"Could not load {file_name}; that sound will be silent.")
-                continue
-            self.sounds[name] = sound
+        # Card name -> Texture for the how-to-play screen. A card whose
+        # picture is missing just draws a sky-blue square instead.
+        self.how_to_play_pictures = {}
+        for name in HOW_TO_PLAY_PICTURES:
+            texture = self._load_texture(SPRITES_DIR / "how_to_play" / f"{name}.png")
+            if texture is not None:
+                self.how_to_play_pictures[name] = texture
 
     @staticmethod
     def _load_texture(path):
@@ -132,24 +133,17 @@ class Assets:
         """The picture for this kind of enemy, or None."""
         return self.enemy_textures.get(kind)
 
-    def play(self, name):
-        """Play a loaded sound by name (e.g. "jump"); does nothing if it isn't loaded."""
-        sound = self.sounds.get(name)
-        if sound is not None:
-            play_sound(sound)
-
     def unload(self):
-        """Free every picture and sound. Call once, before closing the window and audio."""
+        """Free every picture. Call once, before closing the window."""
         textures = list({id(t): t for t in self.enemy_textures.values()}.values())  # each shared one once
         for frames in self.character_frames.values():
             for value in frames.values():
                 textures.extend(value if isinstance(value, list) else [value])
         if self.chase_alert is not None:
             textures.append(self.chase_alert)
+        textures.extend(self.how_to_play_pictures.values())
         for texture in textures:
             unload_texture(texture)
         self.character_frames.clear()
         self.enemy_textures.clear()
-        for sound in self.sounds.values():
-            unload_sound(sound)
-        self.sounds.clear()
+        self.how_to_play_pictures.clear()

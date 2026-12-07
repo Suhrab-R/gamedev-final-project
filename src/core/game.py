@@ -14,7 +14,8 @@ game is in canvas pixels, and the game looks the same on a 1080p laptop, a
 from pyray import *
 
 from core.assets import Assets
-from core.settings import reload_settings
+from core.audio import Audio
+from core.settings import load_volume, reload_settings
 from core.state_machine import StateMachine
 from states.title import GAME_NAME, TitleState
 from ui.draw import draw_character, draw_character_frame, draw_notice
@@ -45,6 +46,7 @@ class Game:
         self.screen_height = settings["world"]["height"]
         self.states = StateMachine()
         self.assets = None  # loaded in run(), once the window exists
+        self.audio = None  # sound effects and music (core/audio.py), loaded in run()
         self.canvas = None  # the RenderTexture everything is drawn on, made in run()
 
         # A short message shown at the bottom of the screen (e.g. after F5).
@@ -93,9 +95,10 @@ class Game:
         set_target_fps(self.settings["client"]["fps"])
         init_audio_device()
         set_master_volume(self.settings["audio"]["master_volume"])
-        # Load every picture and sound once, now that the window and the audio
-        # device exist (see core/assets.py).
+        # Load every picture, sound and music track once, now that the window
+        # and the audio device exist (see core/assets.py and core/audio.py).
         self.assets = Assets(self.characters)
+        self.audio = Audio(self.settings, load_volume())
         load_fonts()  # the game's font (ui/text.py)
         self.canvas = load_render_texture(self.screen_width, self.screen_height)
         self._apply_canvas_filter()
@@ -111,6 +114,8 @@ class Game:
                 toggle_borderless_windowed()
             self._check_settings_reload(dt)
             self.states.update(dt)
+            # The music the current screen wants (its "music": "menu", "game" or None).
+            self.audio.update_music(self.states.current.music)
 
             # Draw the game onto the canvas, then stretch the canvas to the window.
             begin_texture_mode(self.canvas)
@@ -126,6 +131,7 @@ class Game:
 
         unload_render_texture(self.canvas)
         self.assets.unload()
+        self.audio.unload()
         unload_fonts()
         close_audio_device()
         close_window()

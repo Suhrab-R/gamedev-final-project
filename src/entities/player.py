@@ -82,8 +82,8 @@ class Player:
     x: float = 0.0  # top-left corner of the hitbox
     y: float = 0.0
     facing: int = 1  # 1 = facing right, -1 = facing left
-    # Goes up by 1 every time the player jumps; the playing screen plays the
-    # jump sound when it changes.
+    # Goes up by 1 every time the player jumps; the world (core/world.py)
+    # turns a change into a jump sound.
     jump_count: int = 0
     pose: str = POSE_IDLE  # what the sprite shows (see choose_pose)
 

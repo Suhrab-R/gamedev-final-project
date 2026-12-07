@@ -2,7 +2,8 @@
 and the pause menu.
 
 Everything is keyboard-only: W / S or UP / DOWN move between buttons, ENTER
-picks one, ESC goes back.
+picks one, ESC goes back. Each makes a little sound (core/audio.py):
+"menu_move", "menu_select" and "menu_back".
 """
 
 from pyray import *
@@ -69,18 +70,17 @@ def draw_menu_box(x, y, width, height, label, selected):
                        SELECTED_TEXT_COLOR if selected else BUTTON_TEXT_COLOR, bold=True)
 
 
-def move_selection(selected, count):
-    """W / S or UP / DOWN moves the highlighted box (wrapping around)."""
+def move_selection(selected, count, audio):
+    """W / S or UP / DOWN moves the highlighted box (wrapping around), with
+    a tick from audio (core/audio.py) when it moves."""
+    before = selected
     if is_key_pressed(KeyboardKey.KEY_W) or is_key_pressed(KeyboardKey.KEY_UP):
         selected = (selected - 1) % count
     if is_key_pressed(KeyboardKey.KEY_S) or is_key_pressed(KeyboardKey.KEY_DOWN):
         selected = (selected + 1) % count
+    if selected != before:
+        audio.play("menu_move")
     return selected
-
-
-# What SETTINGS shows (on the title screen and in the pause menu) until
-# there is a settings screen.
-SETTINGS_NOTICE = "Settings are coming soon"
 
 
 class PauseMenu:
@@ -89,8 +89,8 @@ class PauseMenu:
     with a column of boxes:
 
         CONTINUE GAME   close the menu and carry on (so does ESC)
-        SETTINGS        the same as on the title screen
-        HOW TO PLAY     the how-to-play screen; going back from it returns here
+        SETTINGS        the settings screen; going back from it returns here
+        HOW TO PLAY     the how-to-play screen; the same
         QUIT            back to the title screen (the run is lost)
     """
 
@@ -110,21 +110,25 @@ class PauseMenu:
         self.open = False
         self.selected = 0
 
-    def update(self):
-        """Call every frame. Returns the option picked this frame that the
-        playing screen has to act on (SETTINGS, HOW_TO_PLAY or QUIT), or None.
-        Opening, closing and CONTINUE GAME are handled here."""
+    def update(self, audio):
+        """Call every frame (audio: core/audio.py, for the menu sounds).
+        Returns the option picked this frame that the playing screen has to
+        act on (SETTINGS, HOW_TO_PLAY or QUIT), or None. Opening, closing and
+        CONTINUE GAME are handled here."""
         if not self.open:
             if is_key_pressed(KeyboardKey.KEY_ESCAPE):
                 self.open = True
                 self.selected = 0
+                audio.play("menu_select")
             return None
         if is_key_pressed(KeyboardKey.KEY_ESCAPE):
             self.open = False
+            audio.play("menu_back")
             return None
-        self.selected = move_selection(self.selected, len(self.OPTIONS))
+        self.selected = move_selection(self.selected, len(self.OPTIONS), audio)
         if not is_key_pressed(KeyboardKey.KEY_ENTER):
             return None
+        audio.play("menu_select")
         choice = self.OPTIONS[self.selected]
         if choice == self.CONTINUE:
             self.open = False

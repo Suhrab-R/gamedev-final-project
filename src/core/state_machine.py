@@ -9,6 +9,10 @@ calls to it, so only one screen's logic runs at a time.
 class GameState:
     """Base class for a screen of the game. Subclasses override what they need."""
 
+    # The music this screen plays (core/audio.py MUSIC): the menu music
+    # unless a screen says otherwise ("game" while playing, None = silence).
+    music = "menu"
+
     def __init__(self, game):
         self.game = game
 

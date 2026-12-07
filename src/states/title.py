@@ -7,7 +7,7 @@ left, the red ones on the right. In the middle, the game's name and a
 column of buttons, picked with W / S or UP / DOWN and ENTER:
 
     START GAME   choose a character, then play
-    SETTINGS     not made yet ("coming soon")
+    SETTINGS     the settings screen (sound effect and music volume)
     QUIT         close the game (so does ESC on this screen)
 """
 
@@ -16,7 +16,7 @@ from pyray import *
 from core.state_machine import GameState
 from entities.player import COLOR_BLUE, COLOR_RED
 from ui.draw import draw_platform, draw_sprite_in_box
-from ui.menu import MENU_GROUND_HEIGHT, SETTINGS_NOTICE, draw_menu_background, draw_menu_box, move_selection
+from ui.menu import MENU_GROUND_HEIGHT, draw_menu_background, draw_menu_box, move_selection
 from ui.text import draw_text_centered, draw_text_outlined
 
 # The game's name, shown big on this screen and in the window's title bar.
@@ -55,18 +55,20 @@ class TitleState(GameState):
         if is_key_pressed(KeyboardKey.KEY_ESCAPE):
             game.quit()
             return
-        self.selected = move_selection(self.selected, len(OPTIONS))
+        self.selected = move_selection(self.selected, len(OPTIONS), game.audio)
         if not is_key_pressed(KeyboardKey.KEY_ENTER):
             return
 
+        game.audio.play("menu_select")
         choice = OPTIONS[self.selected]
+        # The screens are imported here: they lead back to this one (a
+        # circular import otherwise).
         if choice == START:
-            # Imported here: character_select imports the screens after it,
-            # which lead back to this one (a circular import otherwise).
             from states.character_select import CharacterSelectState
             game.states.change(CharacterSelectState(game))
         elif choice == SETTINGS:
-            game.show_notice(SETTINGS_NOTICE)
+            from states.settings import SettingsState
+            game.states.change(SettingsState(game))
         else:
             game.quit()
 

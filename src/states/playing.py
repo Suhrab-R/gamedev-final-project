@@ -7,9 +7,13 @@ stopwatch for the run in the top-left corner and a progress bar on the left
 (how far up the player is, from the ground to the flag, with their
 character's head on it).
 
-ESC opens the pause menu (ui/menu.py PauseMenu): continue, settings, how to
-play (that screen comes back here, the run still paused) or quit to the
-title screen. Reaching the flag goes to the win screen with the run's time.
+ESC opens the pause menu (ui/menu.py PauseMenu): continue, settings or how
+to play (those screens come back here, the run still paused) or quit to
+the title screen. Reaching the flag goes to the win screen with the run's time.
+
+Sound: after each step this plays the sounds the world asked for
+(world.sound_events, see core/world.py) and the footsteps (_play_footsteps).
+The in-game music plays the whole time (music).
 
 The level editor (editor/level_editor.py, E to toggle) is a development
 tool for building the level.
@@ -24,17 +28,23 @@ from editor.level_editor import LevelEditor
 from entities.item import item_size
 from entities.player import hitbox_size
 from states.win import WinState
-from ui.animation import PlayerAnimator
+from ui.animation import CYCLE_DISTANCE, CYCLE_POSES, PlayerAnimator
 from ui.draw import (
     BACKGROUND_COLOR, MUTED_TEXT_COLOR, PLAYER_COLORS, TEXT_COLOR,
     draw_cannon, draw_enemy, draw_item, draw_level, draw_progress_bar, draw_sky, format_time, make_clouds,
 )
-from ui.menu import SETTINGS_NOTICE, PauseMenu, draw_panel
+from ui.menu import PauseMenu, draw_panel
 from ui.text import draw_text_centered
 
 # The stopwatch's box in the top-left corner.
 TIMER_X, TIMER_Y = 20, 18
 TIMER_WIDTH, TIMER_HEIGHT = 150, 84
+
+# Footsteps: one every STEP_LENGTH pixels the player moves on the screen
+# while running (two per run cycle, ui/animation.py), but never closer
+# together than MIN_STEP_GAP seconds (about as often as a normal sprint).
+STEP_LENGTH = CYCLE_DISTANCE / 2
+MIN_STEP_GAP = 0.085
 
 # The progress bar runs from this far down the screen to this far up (fractions of its height).
 PROGRESS_BAR_MARGIN = 0.17
@@ -66,6 +76,8 @@ def read_axis(negative_key, positive_key, last_pressed):
 
 
 class PlayingState(GameState):
+    music = "game"
+
     def __init__(self, game):
         """Load the level and make the world for a new run. If the level file
         can't be loaded, load_error says why (and the run can't start)."""
@@ -81,16 +93,19 @@ class PlayingState(GameState):
         self.world = World(game.settings, level, game.chosen_character(), game.color)
 
     def enter(self):
-        # The pause menu's HOW TO PLAY leaves this screen and comes back to
-        # it: the run (and everything below) carries on where it was.
+        # The pause menu's SETTINGS and HOW TO PLAY leave this screen and come
+        # back to it: the run (and everything below) carries on where it was.
         if self.started:
             return
         self.started = True
         # Which key of each direction pair (A/D, W/S) was pressed most recently.
         self.last_pressed_x = 1
         self.last_pressed_y = 1
-        # The jump_count we last played a jump sound for.
-        self.heard_jump_count = self.world.player.jump_count
+        # Footsteps (see _play_footsteps): pixels moved since the last one,
+        # where the player was last frame, and seconds until one may play again.
+        self.step_distance = 0.0
+        self.last_player_x = self.world.player.x
+        self.step_gap_left = 0.0
         self.editor = LevelEditor(self.game, self.world)
         self.pause_menu = PauseMenu()
         self.animator = PlayerAnimator()  # which animation frame the player shows (ui/animation.py)
@@ -103,9 +118,11 @@ class PlayingState(GameState):
         game = self.game
         world = self.world
         # ESC: the pause menu (ui/menu.py). The game holds still while it's open.
-        choice = self.pause_menu.update()
+        choice = self.pause_menu.update(game.audio)
         if choice == PauseMenu.SETTINGS:
-            game.show_notice(SETTINGS_NOTICE)
+            from states.settings import SettingsState  # (imports this file)
+            game.states.change(SettingsState(game, back_to=self))
+            return
         elif choice == PauseMenu.HOW_TO_PLAY:
             from states.how_to_play import HowToPlayState  # (imports this file)
             game.states.change(HowToPlayState(game, back_to=self))
@@ -119,16 +136,39 @@ class PlayingState(GameState):
         self.editor.update(dt)
         world.step(dt)
         self.animator.update(world.player, dt)
-        self._play_jump_sound()
+        self._play_sounds(dt)
         if world.finished:
             game.states.change(WinState(game, world.run_time))
 
-    def _play_jump_sound(self):
-        """Play the jump sound when the player's jump count has changed."""
+    def _play_sounds(self, dt):
+        """Play what happened this step (world.sound_events), then the footsteps."""
+        for name in self.world.sound_events:
+            self.game.audio.play(name)
+        self.world.sound_events.clear()
+        self._play_footsteps(dt)
+
+    def _play_footsteps(self, dt):
+        """A footstep every STEP_LENGTH pixels the player moves on the screen
+        while running on the ground.
+
+        It goes by how far they move on the screen, not compared to the ground
+        under them (which the run animation uses): in the scroller section,
+        sprinting against the sliding ground moves them slowly on the screen,
+        and steps at full sprint pace sounded far too fast for that. Running
+        with the ground is fast on the screen, so MIN_STEP_GAP caps it."""
         player = self.world.player
-        if player.jump_count != self.heard_jump_count:
-            self.game.assets.play("jump")  # silent until a jump sound is added (core/assets.py)
-            self.heard_jump_count = player.jump_count
+        moved = abs(player.x - self.last_player_x)
+        self.last_player_x = player.x
+        self.step_gap_left -= dt
+        if player.pose not in CYCLE_POSES or not player.on_ground:
+            self.step_distance = 0.0  # the next run starts its steps from scratch
+            return
+        self.step_distance += min(moved, STEP_LENGTH)  # (ignores a jump in position, e.g. "place me")
+        if self.step_distance >= STEP_LENGTH:
+            self.step_distance -= STEP_LENGTH
+            if self.step_gap_left <= 0:
+                self.game.audio.play("step")
+                self.step_gap_left = MIN_STEP_GAP
 
     def _read_input(self):
         """Return (input_x, input_y, jump_held, run_held, grab_held) for the keys held right now.

@@ -11,13 +11,13 @@
     "scale": 1.2
   },
   "enemy": {
-    "size": 35,
+    "size": 42,
     "patrol_speed": 83,
     "chase_speed": 167,
     "chase_acceleration": 500,
     "arrive_distance": 5,
-    "knockback_speed_x": 400,
-    "knockback_speed_y": 450,
+    "knockback_speed_x": 600,
+    "knockback_speed_y": 550,
     "walker_speed": 100,
     "spawn_interval": 4.0
   },
@@ -64,7 +64,9 @@
     "fps": 60
   },
   "audio": {
-    "master_volume": 0.7
+    "master_volume": 0.7,
+    "sfx_volume": 0.8,
+    "music_volume": 0.45
   },
   "display": {
     "window_screen_fraction": 0.639,
