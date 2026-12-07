@@ -105,6 +105,7 @@ from entities.physics import overlaps_solid, step_item, step_player
 from entities.player import (POSES, TEAM_BLUE, TEAM_RED, TEAMS, Player, choose_pose, clean_name, collision_box,
                              hitbox_size, other_team)
 from net import protocol
+from net.stats import RateCounter
 from net.server_connection import ClientConnection
 
 # The longest step the simulation takes in one frame (seconds). If the host's
@@ -175,6 +176,11 @@ class GameServer:
         self.listener = None  # TCP socket new clients connect to
         self.udp = None  # UDP socket for inputs and snapshots
         self.frame = 0  # number of steps so far; stamped on snapshots
+        # For the F3 overlay (net/stats.py): input packets arriving from each
+        # client (player id -> RateCounter), and what the snapshots cost to send.
+        self.input_rates = {}
+        self.snapshot_size = 0  # bytes in the last snapshot
+        self.bytes_sent = RateCounter()  # counts bytes, not packets: per_second = bytes per second
 
         self.players = {}  # player id -> Player (including the host's own player)
         self.connections = {}  # player id -> ClientConnection (remote players only)
@@ -380,6 +386,15 @@ class GameServer:
             except OSError:
                 continue  # a bad packet; skip it
 
+            if data and data[0] == protocol.PACKET_PING:
+                # A client measuring its ping: send the packet straight back.
+                ping = protocol.unpack_ping(data)
+                if ping is not None and ping[0] in self.player_id_by_token:
+                    try:
+                        self.udp.sendto(data, address)
+                    except OSError:
+                        pass
+                continue
             if not data or data[0] != protocol.PACKET_INPUT:
                 continue
             unpacked = protocol.unpack_input(data)
@@ -392,6 +407,9 @@ class GameServer:
             if player_id is None:
                 continue
             self.connections[player_id].udp_address = address  # where to send snapshots
+            if player_id not in self.input_rates:
+                self.input_rates[player_id] = RateCounter()
+            self.input_rates[player_id].add()
 
             # UDP can deliver packets out of order. Only a newer packet than the
             # last one we used can change the held keys.
@@ -925,11 +943,13 @@ class GameServer:
         cameras = (self.scroll_x, self.camera_y[TEAM_BLUE], self.camera_y[TEAM_RED])
         mechanisms = (self.level_time, self.wall_raised, self.plates_pressed)
         packet = protocol.pack_snapshot(self.frame, cameras, in_game, enemies, items, mechanisms)
+        self.snapshot_size = len(packet)
         for connection in self.connections.values():
             if connection.udp_address is None:
                 continue  # this client hasn't sent a UDP packet yet
             try:
                 self.udp.sendto(packet, connection.udp_address)
+                self.bytes_sent.add(len(packet))
             except OSError:
                 pass  # UDP is best effort; the next snapshot follows next frame
 
@@ -1187,6 +1207,7 @@ class GameServer:
         connection.close()
         drop_everything(self.players[player_id], self.players, self.items)
         self.player_id_by_token.pop(connection.udp_token, None)
+        self.input_rates.pop(player_id, None)
         del self.players[player_id]
         self.join_order.remove(player_id)
         self._broadcast_roster()

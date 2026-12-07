@@ -7,6 +7,7 @@ client:
     update(dt)                       networking (and, for the host, the server) for one frame
     send_input(input_x, input_y, jump_held, run_held, grab_held)   the keys held this frame
     choose_character(character_id, name)
+    stats_lines()                    connection stats for the F3 overlay (net/stats.py)
     close()
 
 and read the same attributes:
@@ -29,6 +30,8 @@ and read the same attributes:
     has_positions      True once player positions are coming in
 """
 
+from collections import deque
+
 from core.level import ENEMY_KINDS, ITEM_KINDS, clean_level, load_level
 from entities.enemy import STATES, Enemy
 from entities.item import Item
@@ -36,6 +39,7 @@ from entities.player import POSES, TEAM_BLUE, TEAM_RED, TEAMS, Player
 from net import protocol
 from net.client import NetworkClient
 from net.game_server import GameServer, get_lan_ip
+from net.stats import PING_HISTORY, PING_INTERVAL, RateCounter, WorkTimer, ms, now
 
 
 class HostSession:
@@ -61,6 +65,7 @@ class HostSession:
         self.my_team = None
         self.disconnect_reason = None
         self.has_positions = True
+        self._work = WorkTimer()  # time server.step takes each frame (F3 overlay)
 
         try:
             self.server.start()
@@ -167,13 +172,34 @@ class HostSession:
 
     def update(self, dt):
         if self.disconnect_reason is None:
+            started = now()
             self.server.step(dt)
+            # How long the game logic and networking took (for the F3 overlay).
+            self._work.add(now() - started)
             if self.server.level_finished:
                 self.server.level_finished = False
                 self._go_to_next_level()
 
     def send_input(self, input_x, input_y, jump_held, run_held, grab_held):
         self.server.set_input(self.my_id, input_x, input_y, jump_held, run_held, grab_held)
+
+    def stats_lines(self):
+        """The host's lines on the F3 overlay. Every client gets one update
+        per host frame, so a low host FPS makes the game choppy for everyone;
+        "work" is the part of each frame the game logic and networking take
+        (a frame at 60 FPS has 16.7 ms). Then one line per client: how
+        steadily its key presses are arriving here."""
+        server = self.server
+        lines = [
+            f"Hosting | game work {ms(self._work.average, 1)} avg, {ms(self._work.worst, 1)} worst",
+            f"Sending {server.snapshot_size} bytes per update, {server.bytes_sent.per_second / 1024:.1f} KB/s in all",
+        ]
+        for player_id, rate in server.input_rates.items():
+            rate.update()
+            player = self.players.get(player_id)
+            name = (player.name if player is not None else "") or f"P{player_id}"
+            lines.append(f"  {name}: {rate.per_second} key updates/s, longest gap {ms(rate.longest_gap)}")
+        return lines
 
     def choose_character(self, character_id, name):
         self.server.choose_character(self.my_id, character_id, name)
@@ -217,6 +243,16 @@ class ClientSession:
         self._input_seq = 0  # numbers our input packets so the host can ignore late ones
         self._latest_frame = -1  # frame number of the newest snapshot applied
 
+        # For the F3 overlay (net/stats.py).
+        self._snapshot_rate = RateCounter()  # snapshots arriving from the host
+        self._missed = 0  # snapshots that never arrived (frame numbers skipped), this second
+        self._late = 0  # snapshots that arrived after a newer one (thrown away), this second
+        self._missed_shown = 0  # last second's counts, shown on the overlay
+        self._late_shown = 0
+        self._counts_start = now()
+        self._next_ping = 0.0  # when to send the next ping
+        self._pings = deque()  # (when it came back, round trip in seconds), last PING_HISTORY seconds
+
     def update(self, dt):
         self.complete_time_left = max(0.0, self.complete_time_left - dt)
         if self.complete_time_left == 0:
@@ -246,13 +282,54 @@ class ClientSession:
             elif kind == protocol.DISCONNECTED:
                 self.disconnect_reason = message["reason"]
 
-        # UDP packets: position snapshots
+        # UDP packets: position snapshots, and our pings coming back
         for packet in self.net.poll_udp():
+            if packet[0] == protocol.PACKET_PING:
+                self._ping_returned(packet)
+                continue
             if packet[0] != protocol.PACKET_SNAPSHOT:
                 continue
             unpacked = protocol.unpack_snapshot(packet)
             if unpacked is not None:
+                self._snapshot_rate.add()
                 self._apply_snapshot(*unpacked)
+        self._send_ping_if_due()
+
+    def _send_ping_if_due(self):
+        """Every PING_INTERVAL seconds, send the host a ping (it comes straight back)."""
+        if self._udp_token is None or now() < self._next_ping:
+            return
+        self._next_ping = now() + PING_INTERVAL
+        self.net.send_udp(protocol.pack_ping(self._udp_token, now()))
+
+    def _ping_returned(self, packet):
+        ping = protocol.unpack_ping(packet)
+        if ping is None:
+            return
+        returned = now()
+        self._pings.append((returned, returned - ping[1]))
+        while self._pings and returned - self._pings[0][0] > PING_HISTORY:
+            self._pings.popleft()  # older than PING_HISTORY seconds
+
+    def stats_lines(self):
+        """A client's lines on the F3 overlay: how steadily the host's
+        updates arrive (one per host frame, so this is about the host's FPS),
+        the longest wait between two (a freeze), how many got lost or came
+        too late, and the ping (time for a packet to reach the host and come back)."""
+        self._snapshot_rate.update()
+        if now() - self._counts_start >= 1.0:
+            self._missed_shown, self._late_shown = self._missed, self._late
+            self._missed = self._late = 0
+            self._counts_start = now()
+        rate = self._snapshot_rate
+        lines = [f"From host: {rate.per_second} updates/s, longest gap {ms(rate.longest_gap)}, "
+                 f"{self._missed_shown} skipped, {self._late_shown} out of order (last second)"]
+        if self._pings:
+            worst = max(round_trip for _, round_trip in self._pings)
+            lines.append(f"Ping {ms(self._pings[-1][1])} (worst {ms(worst)} in the last {PING_HISTORY:.0f} s)")
+        else:
+            lines.append("Ping: no reply yet")
+        return lines
 
     def send_input(self, input_x, input_y, jump_held, run_held, grab_held):
         """Send the held keys to the host. Called every frame while playing."""
@@ -299,7 +376,10 @@ class ClientSession:
         # UDP can deliver packets late or out of order; ignore anything older
         # than what we already have.
         if frame <= self._latest_frame:
+            self._late += 1
             return
+        if self._latest_frame >= 0:
+            self._missed += frame - self._latest_frame - 1  # frame numbers we never got
         self._latest_frame = frame
         self.has_positions = True
         self.scroll_x, self.camera_y[TEAM_BLUE], self.camera_y[TEAM_RED] = cameras

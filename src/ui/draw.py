@@ -412,6 +412,20 @@ def draw_notice(text, screen_width, screen_height):
     draw_text(text, int(x + padding), int(y + padding), font_size, RAYWHITE)
 
 
+def draw_stats_lines(lines, screen_height):
+    """The F3 stats overlay: lines of small white text in a dark box at the
+    bottom-left corner (out of the way of the HUD along the top)."""
+    font_size = 18
+    line_gap = 4
+    padding = 8
+    width = max(measure_text(line, font_size) for line in lines) + padding * 2
+    height = len(lines) * (font_size + line_gap) - line_gap + padding * 2
+    y = screen_height - height - 10
+    draw_rectangle(10, int(y), int(width), int(height), Color(0, 0, 0, 200))
+    for i, line in enumerate(lines):
+        draw_text(line, 10 + padding, int(y + padding + i * (font_size + line_gap)), font_size, RAYWHITE)
+
+
 def draw_disconnected_overlay(reason, screen_width, screen_height):
     """Dim the screen and explain that the connection to the server is gone."""
     draw_rectangle(0, 0, screen_width, screen_height, Color(0, 0, 0, 170))

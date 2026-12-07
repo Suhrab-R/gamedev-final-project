@@ -21,9 +21,10 @@ from core.assets import Assets
 from core.settings import reload_settings
 from core.state_machine import StateMachine
 from net.session import ClientSession, HostSession
+from net.stats import RateCounter, ms
 from states.join import JoinState
 from states.title import GAME_NAME, TitleState
-from ui.draw import draw_character, draw_character_frame, draw_notice
+from ui.draw import draw_character, draw_character_frame, draw_notice, draw_stats_lines
 from ui.menu import ctrl_held
 
 NOTICE_SECONDS = 2.5  # how long the "settings reloaded" message stays up
@@ -61,6 +62,10 @@ class Game:
         # A short message shown at the bottom of the screen (e.g. after F5).
         self.notice = ""
         self.notice_time_left = 0.0
+
+        # F3 shows connection stats (net/stats.py), to find out where lag comes from.
+        self.show_stats = False
+        self.frame_rate = RateCounter()  # frames drawn: per_second = FPS, longest_gap = slowest frame
 
     def draw_player_character(self, character_id, x, y, width, height, team, faint=False, facing=1,
                               frame="idle", rotation=0.0, progress=0.0):
@@ -151,6 +156,9 @@ class Game:
         # server), then draw the result.
         while not window_should_close() and not self._quit:
             dt = get_frame_time()
+            self.frame_rate.add()
+            if is_key_pressed(KeyboardKey.KEY_F3):
+                self.show_stats = not self.show_stats
             if is_key_pressed(KeyboardKey.KEY_F11):
                 # "Borderless" fullscreen: a window covering the whole screen.
                 # (Real fullscreen would switch the monitor's resolution.)
@@ -164,6 +172,8 @@ class Game:
             # Draw the game onto the canvas, then stretch the canvas to the window.
             begin_texture_mode(self.canvas)
             self.states.render()
+            if self.show_stats:
+                self._draw_stats()
             if self.notice_time_left > 0:
                 draw_notice(self.notice, self.screen_width, self.screen_height)
             end_texture_mode()
@@ -260,6 +270,15 @@ class Game:
             width = round(self.screen_width * scale)
             height = round(self.screen_height * scale)
         return Rectangle((window_width - width) // 2, (window_height - height) // 2, width, height)
+
+    def _draw_stats(self):
+        """The F3 overlay: this computer's FPS and slowest frame, then the
+        session's connection stats (net/session.py stats_lines)."""
+        rate = self.frame_rate
+        lines = [f"{rate.per_second} FPS, slowest frame {ms(rate.longest_gap)}  (F3 to hide)"]
+        if self.session is not None:
+            lines += self.session.stats_lines()
+        draw_stats_lines(lines, self.screen_height)
 
     def _check_copy_address(self):
         """Ctrl+C while hosting copies the address players join with (e.g.

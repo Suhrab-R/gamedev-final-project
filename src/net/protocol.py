@@ -91,10 +91,14 @@ class MessageReader:
 # The first byte of every UDP packet says what kind it is.
 PACKET_INPUT = 1
 PACKET_SNAPSHOT = 2
+# A client's ping (for the F3 overlay, net/stats.py): the host sends the same
+# packet straight back, and the time it took to return is the ping.
+PACKET_PING = 3
 
 # struct format codes: "<" little-endian with no padding, B = uint8,
 # H = uint16, h = int16, I = uint32, b = int8, f = float32, ? = bool.
 INPUT_PACKET = struct.Struct("<BIIbbB")  # packet type, player's token, sequence number, input x, input y, buttons
+PING_PACKET = struct.Struct("<BId")  # packet type, player's token, the client's clock when it was sent (seconds)
 # packet type, frame number, player count, enemy count, item count, then the cameras: how
 # far a runner level's course has scrolled past the (still) screen,
 # and each team's camera height (world y at the top of their screen), blue
@@ -147,6 +151,19 @@ def unpack_input(data):
         return None
     return (token, sequence, input_x, input_y, bool(buttons & BUTTON_JUMP), bool(buttons & BUTTON_RUN),
             bool(buttons & BUTTON_GRAB))
+
+
+def pack_ping(token, sent_time):
+    return PING_PACKET.pack(PACKET_PING, token, sent_time)
+
+
+def unpack_ping(data):
+    """Return (token, sent_time), or None if malformed."""
+    try:
+        _, token, sent_time = PING_PACKET.unpack(data)
+    except struct.error:
+        return None
+    return token, sent_time
 
 
 def pack_snapshot(frame, cameras, players, enemies, items, mechanisms):
