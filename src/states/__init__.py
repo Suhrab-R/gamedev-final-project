@@ -1,1 +1,1 @@
-"""The client's game states (screens)."""
+"""The game's states (screens)."""

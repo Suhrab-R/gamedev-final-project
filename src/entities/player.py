@@ -1,48 +1,29 @@
 """The Player entity.
 
-The host's server owns the real Player objects and moves them with
-entities.physics.step_player(). Clients keep copies built from the host's
-roster and snapshots, and only draw them.
+The game world (core/world.py) owns the one Player and moves it with
+entities.physics.step_player() every frame.
 """
 
 from dataclasses import dataclass
 
-TEAM_BLUE = "blue"
-TEAM_RED = "red"
-TEAMS = (TEAM_BLUE, TEAM_RED)
+# Every character comes in a blue and a red version (picked on the character
+# select screen). Left over from the cut multiplayer plan, where they were
+# the two teams' colors.
+COLOR_BLUE = "blue"
+COLOR_RED = "red"
+COLORS = (COLOR_BLUE, COLOR_RED)
 
 
-# The most characters a player's name can have (it's shown above their
-# character, so it has to stay short enough to read in a crowd).
-NAME_MAX_LENGTH = 10
-# What a name can contain: every character the game's font can draw (plain
-# letters, digits, spaces and symbols). Words aren't filtered.
-NAME_CHARACTERS = "".join(chr(code) for code in range(32, 127))
-
-
-def clean_name(name, player_id):
-    """A name as it's used in the game: only characters the font can draw, at
-    most NAME_MAX_LENGTH long, no spaces at the ends. An empty one (which the
-    name box doesn't allow, but a modified client could send) becomes "Player N"."""
-    name = "".join(character for character in str(name) if character in NAME_CHARACTERS)
-    name = name[:NAME_MAX_LENGTH].strip()
-    return name or f"Player {player_id}"
-
-
-# What a player's sprite shows. The host picks one for every player every
-# frame (choose_pose) and sends it in snapshots (as its index in POSES), so
-# every screen shows the same thing; ui/animation.py turns it into a frame.
-POSE_IDLE = "idle"              # standing still (also while being carried)
+# What the player's sprite shows. The world picks one every frame
+# (choose_pose); ui/animation.py turns it into a frame.
+POSE_IDLE = "idle"              # standing still
 POSE_RUN = "run"                # moving on the ground
 POSE_CARRY = "carry"            # holding something overhead, standing still or in the air
 POSE_CARRY_WALK = "carry_walk"  # holding something overhead, moving on the ground
 POSE_JUMP = "jump"              # in the air, going up
 POSE_FALL = "fall"              # in the air, coming down
 POSE_THROW = "throw"            # just threw something (for carry.throw_pose_seconds)
-POSE_BALL = "ball"              # thrown: curled into a ball, spinning, until they land or hit something
-POSE_CURLED = "curled"          # landed from a throw somewhere too low to stand up: still a ball, rolling
-POSES = (POSE_IDLE, POSE_RUN, POSE_CARRY, POSE_CARRY_WALK, POSE_JUMP, POSE_FALL, POSE_THROW, POSE_BALL,
-         POSE_CURLED)
+POSES = (POSE_IDLE, POSE_RUN, POSE_CARRY, POSE_CARRY_WALK, POSE_JUMP, POSE_FALL, POSE_THROW)
 
 # Moving slower than this (pixels per second, compared to what they stand
 # on) counts as standing still, so a player easing to a stop doesn't keep
@@ -51,14 +32,7 @@ MOVING_SPEED = 20
 
 
 def choose_pose(player):
-    """The pose a player's sprite should show right now (host only: it
-    needs vy, which clients don't get)."""
-    if player.carried_by is not None:
-        return POSE_IDLE
-    if player.thrown:
-        return POSE_BALL
-    if player.curled:
-        return POSE_CURLED
+    """The pose the player's sprite should show right now."""
     if player.throw_pose_left > 0:
         return POSE_THROW
     carrying = player.carrying is not None
@@ -72,18 +46,14 @@ def choose_pose(player):
     return POSE_RUN if moving else POSE_IDLE
 
 
-def other_team(team):
-    return TEAM_RED if team == TEAM_BLUE else TEAM_BLUE
-
-
 def hitbox_size(settings):
-    """(width, height) of every player's hitbox, in screen pixels.
+    """(width, height) of the player's hitbox, in pixels.
 
     Every character has the same size (settings.json -> player): the base
-    width x height times scale. Changing scale alone makes players bigger or
-    smaller while keeping their shape; the hitbox and the sprite change
+    width x height times scale. Changing scale alone makes the player bigger
+    or smaller while keeping their shape; the hitbox and the sprite change
     together. The sprite is drawn standing in this box, as big as fits
-    without stretching (see ui/draw.py draw_sprite_in_box), so what you see
+    without stretching (see ui/draw.py draw_character_frame), so what you see
     is what collides.
     """
     player = settings["player"]
@@ -91,136 +61,56 @@ def hitbox_size(settings):
 
 
 def collision_box(player, settings):
-    """(top, height) of the box this player collides with right now, as
-    screen y values. The x and width are always the hitbox's.
+    """(top, height) of the box the player collides with right now, as world
+    y values. The x and width are always the hitbox's.
 
-    Usually it's just the hitbox (player.y, hitbox height). Two states change it:
-    - Carrying something: the box also covers what's above their head, so
-      they're two characters tall (a player held up) and the held thing
-      can't go through a platform when they jump.
-    - Thrown or curled up: they're a ball half as tall, centered where their
-      body is, so a thrown player fits through gaps too low to walk through.
-    player.y is always the top of the normal, standing hitbox, so the rest of
-    the game doesn't need to know about either.
+    Usually it's just the hitbox (player.y, hitbox height). While carrying
+    something, the box also covers what's above their head, so the held
+    thing can't go through a platform when they jump. player.y is always the
+    top of the normal hitbox, so the rest of the game doesn't need to know.
     """
     _, height = hitbox_size(settings)
-    if player.thrown or player.curled:
-        return player.y + height * BALL_TOP, height * BALL_HEIGHT
     if player.carrying is not None:
-        # A held player is a whole hitbox tall; an item is as tall as its kind.
         return player.y - player.held_height, height + player.held_height
     return player.y, height
 
 
-# A ball (thrown or curled up) is this share of the hitbox's height, and its
-# top is this far down the hitbox: the middle half of the body.
-BALL_HEIGHT = 0.5
-BALL_TOP = (1 - BALL_HEIGHT) / 2
-
-
 @dataclass
 class Player:
-    id: int
-    team: str
-    character: str | None = None  # None until the player picks a character
-    name: str = ""  # typed in after picking a character; shown above them
+    character: str  # a character id from data/characters.json
+    color: str = COLOR_BLUE  # which version of the character's sprites (COLORS)
     x: float = 0.0  # top-left corner of the hitbox
     y: float = 0.0
-    is_host: bool = False
     facing: int = 1  # 1 = facing right, -1 = facing left
-    # Goes up by 1 every time this player jumps (wrapping 255 -> 0). Sent in
-    # snapshots; a screen plays the jump sound when it sees the number change.
+    # Goes up by 1 every time the player jumps; the playing screen plays the
+    # jump sound when it changes.
     jump_count: int = 0
-    # Lives left (settings.json "player.lives" to start). At 0 the player is
-    # out: no longer in the level. Sent in snapshots for the HUD.
-    lives: int = 0
-    # While someone carries this player: how many more jump presses it
-    # takes to break free (0 = not being carried). Sent in snapshots, so the
-    # carried player's screen can say how many are left.
-    escape_presses_left: int = 0
-    # What the sprite shows (one of POSES; see choose_pose). Sent in snapshots.
-    pose: str = POSE_IDLE
+    pose: str = POSE_IDLE  # what the sprite shows (see choose_pose)
 
-    # Server only: the keys this player is holding right now, and the sequence
-    # number of the newest input packet (older, late ones are ignored).
+    # The keys the player is holding right now (states/playing.py sets them).
     input_x: int = 0  # -1 left (A), 0, 1 right (D)
-    input_y: int = 0  # -1 up (W), 0, 1 down (S); not used by the physics yet
+    input_y: int = 0  # -1 up (W), 0, 1 down (S): picks the throw (entities/carry.py)
     jump_held: bool = False  # space
     run_held: bool = False  # shift
-    grab_held: bool = False  # L: pick up / carry (see entities/carry.py)
-    last_input_seq: int = 0
+    grab_held: bool = False  # L: pick up / carry / throw (see entities/carry.py)
 
-    # Physics state (see entities/physics.py). The host's server owns it;
-    # vx and on_ground are also sent to clients in snapshots (vx sets how
-    # fast the run animation plays, see ui/animation.py).
+    # Physics state (see entities/physics.py).
     vx: float = 0.0  # pixels per second; positive is right
-    on_ground: bool = False
-    # Just respawned (server only): obstacles and enemies can't hurt them.
-    invulnerable: bool = False
-    # Just died and respawned, or protected: drawn blinking. Sent in
-    # snapshots, so every screen can make them blink.
-    blinking: bool = False
-    # Server only from here down.
     vy: float = 0.0  # pixels per second; positive is down
+    on_ground: bool = False
     jump_rising: bool = False  # rising from a jump with jump still held (weak gravity)
     jump_was_held: bool = False  # jump_held last frame, to detect a fresh press
     jump_buffer_left: float = 0.0  # seconds a recent jump press stays usable (jump buffering)
     standing_on: int | None = None  # index of the platform the player is standing on, if any
     air_speed_cap: float = 0.0  # top speed while in the air, fixed at the moment of leaving the ground
-    # The last platform the player stood on (None = the ground) and where on
-    # it (how far their left edge was from the platform's left end, so it
-    # still works if the platform moves), so respawning can put them back there.
-    last_platform: int | None = None
-    last_platform_offset: float = 0.0
-    # How fast (px/s, + = right) the thing the player is standing on is moving:
-    # a runner level's obstacles move left, everything else is still (0). In
-    # the air it keeps the value from what they jumped or walked off.
+    # How fast (px/s, + = right) the world under the player is moving: in the
+    # scroller section everything slides left, everywhere else it's 0.
     ground_vx: float = 0.0
     flying: bool = False  # the level editor's fly mode (moves freely, no gravity or collisions)
-    invulnerable_left: float = 0.0  # seconds of respawn protection left (see GameServer)
-    hit_flash_left: float = 0.0  # seconds of blinking left after dying (look only, no protection)
+
     # Carrying (entities/carry.py).
     grab_was_held: bool = False  # grab_held last frame, to detect a fresh press of L
-    # What this player holds above their head: ("player", id), ("item", id) or None.
-    carrying: tuple | None = None
+    carrying: int | None = None  # id of the item held above their head, or None
     held_height: float = 0.0  # how tall what they're carrying is (set when they pick it up)
-    carried_by: int | None = None  # id of the player holding this one, or None
-    # Just thrown: flying through the air with no control until they land
-    # or hit a wall or ceiling (entities/physics.py).
-    thrown: bool = False
-    # Landed (or hit something) after a throw in a gap too low to stand up
-    # in: they can move again but stay a half-height ball until there's
-    # room above them, then stand up on their own (entities/physics.py).
-    curled: bool = False
     # Seconds left showing the throw pose after throwing something.
     throw_pose_left: float = 0.0
-
-    @property
-    def in_play(self):
-        """True while this player is in the level: has picked a character and
-        still has lives left."""
-        return self.character is not None and self.lives > 0
-
-    def to_roster_dict(self):
-        """The fields sent in a roster message."""
-        return {
-            "id": self.id,
-            "team": self.team,
-            "character": self.character,
-            "name": self.name,
-            "is_host": self.is_host,
-            "x": self.x,
-            "y": self.y,
-        }
-
-    def apply_roster_dict(self, data):
-        """Copy the fields from a roster message into this player.
-
-        Positions are left alone: they come from the much more frequent UDP
-        snapshots (see ClientSession._apply_roster for the one exception).
-        """
-        self.team = data["team"]
-        self.character = data["character"]
-        self.name = data.get("name", "")
-        self.is_host = data["is_host"]
-

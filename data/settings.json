@@ -1,7 +1,4 @@
 {
-  "network": {
-    "port": 5555
-  },
   "world": {
     "width": 1636,
     "height": 920,
@@ -11,17 +8,18 @@
   "player": {
     "width": 26,
     "height": 60,
-    "scale": 1.2,
-    "respawn_invulnerable_seconds": 0,
-    "hit_flash_seconds": 2,
-    "lives": 5
+    "scale": 1.2
   },
   "enemy": {
     "size": 35,
     "patrol_speed": 83,
     "chase_speed": 167,
     "chase_acceleration": 500,
-    "arrive_distance": 5
+    "arrive_distance": 5,
+    "knockback_speed_x": 400,
+    "knockback_speed_y": 450,
+    "walker_speed": 100,
+    "spawn_interval": 4.0
   },
   "item": {
     "ball": [24, 24],
@@ -39,8 +37,6 @@
     "up_throw_speed": 1150,
     "diagonal_throw_speed_x": 400,
     "diagonal_throw_speed_y": 900,
-    "escape_presses": 3,
-    "escape_hop_speed": 450,
     "throw_pose_seconds": 0.25
   },
   "physics": {
@@ -58,13 +54,11 @@
     "gravity": 3364,
     "max_fall_speed": 660,
     "jump_buffer_time": 0.12,
-    "stomp_bounce_speed": 500
+    "stomp_bounce_speed": 500,
+    "stomp_bounce_held_speed": 720
   },
   "spawn": {
-    "blue_x": 100,
-    "red_x": 1503,
-    "spacing_x": 50,
-    "per_row": 5
+    "x": 100
   },
   "client": {
     "fps": 60

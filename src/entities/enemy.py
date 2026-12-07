@@ -1,38 +1,35 @@
 """Enemies and their AI.
 
-An enemy lives on one platform from data/level.json. There are two kinds
+An enemy lives on one platform from data/level1.json. There are two kinds
 (core/level.py): a "regular" enemy only ever patrols, and a "chaser" also
 chases. What an enemy does is decided by a state machine (the same
 StateMachine class the game uses for its screens) with two states and two
 transitions:
 
-    PATROL --(chasers only: a player lands on the enemy's platform)----> CHASE
-    CHASE  --(the target has left the platform and no one else is on it)--> PATROL
+    PATROL --(chasers only: the player lands on the enemy's platform)--> CHASE
+    CHASE  --(the player has left the platform)------------------------> PATROL
 
 PATROL  Walks to one end of the platform, turns round and walks to the
         other end, forever (scripted waypoints: the two platform ends).
-CHASE   Steers toward the target player along the platform ("seek"
-        steering): it accelerates toward the player instead of instantly
-        matching their position, so it turns round with a bit of momentum and
-        a player can jump over it. As it gets close it brakes and stops right
+CHASE   Steers toward the player along the platform ("seek" steering): it
+        accelerates toward the player instead of instantly matching their
+        position, so it turns round with a bit of momentum and the player
+        can jump over it. As it gets close it brakes and stops right
         under the player ("arrive") instead of overshooting and swinging back.
 
 Why this movement: the enemy only ever moves left and right along one flat
 platform, so there is nothing to find a path around; pathfinding (A*) would
 add nothing. Walking between the two ends is predictable, like a Koopa in
-Mario, so players can learn its timing. Seek steering makes the chase react
-to the player while speeding up and slowing down like the players' own
+Mario, so the player can learn its timing. Seek steering makes the chase react
+to the player while speeding up and slowing down like the player's own
 physics (it uses the same approach() helper). Both movements are clamped to
 the platform's ends, so the enemy never walks off.
 
-Landing on the enemy from above stomps it, like in Mario: it's gone until
-the level starts over and the player bounces off (GameServer._stomp_enemies).
-Touching it any other way (its square overlapping a player's hitbox, in
-either state) sends the whole game back to the start: GameServer respawns
-every player and brings every enemy back. Jumping over it or onto it is the way past.
-
-Only the host runs this (GameServer). Clients just draw each enemy where the
-host's snapshots say it is (a chaser's eyes turn red while it chases).
+Landing on the enemy from above stomps it, like in Mario: it's gone for
+good and the player bounces off (World._stomp_enemies). Touching it any
+other way (its square overlapping the player's hitbox, in either state)
+knocks the player back (World._knock_back), maybe off the platform.
+Jumping over it or onto it is the way past.
 """
 
 from dataclasses import dataclass
@@ -40,24 +37,28 @@ from dataclasses import dataclass
 from core.level import CHASER
 from core.state_machine import StateMachine
 from entities.physics import approach
-from entities.player import collision_box, hitbox_size
+from entities.player import hitbox_size
 
 PATROL = "patrol"
 CHASE = "chase"
-STATES = (PATROL, CHASE)  # snapshots send the state as its index in this tuple
 
 
 @dataclass
 class Enemy:
     id: int
-    platform: int | None  # index of the platform it lives on (None on clients)
-    kind: str = CHASER  # "regular" or "chaser" (core/level.py)
+    platform: int | None  # index of the platform it lives on (None for a walker)
+    kind: str = CHASER  # "regular", "chaser" or "walker" (core/level.py)
     x: float = 0.0  # top-left corner
     y: float = 0.0
     size: float = 40.0  # its hitbox is a size x size square
     vx: float = 0.0  # pixels per second; positive is right
     direction: int = 1  # 1 = moving/facing right, -1 = left
-    state: str = PATROL  # name of the current AI state (sent to clients)
+    state: str = PATROL  # name of the current AI state (the drawing shows a "!" while it chases)
+    # Walkers only (they fall; the others stay on their platform). See
+    # core/world.py and entities/physics.py step_walker.
+    vy: float = 0.0
+    on_ground: bool = False
+    standing_on: int | None = None
 
 
 class EnemyState:
@@ -69,7 +70,7 @@ class EnemyState:
         self.brain = brain
 
     def enter(self):
-        # Record the state's name on the enemy so snapshots can send it.
+        # Record the state's name on the enemy, so the drawing can show it.
         self.brain.enemy.state = self.name
 
     def exit(self):
@@ -86,13 +87,11 @@ class PatrolState(EnemyState):
         brain = self.brain
         enemy = brain.enemy
 
-        # Transition (chasers only): a player has landed on my platform ->
+        # Transition (chasers only): the player has landed on my platform ->
         # chase them. A regular enemy never leaves this state.
-        if enemy.kind == CHASER:
-            target = brain.player_on_platform()
-            if target is not None:
-                brain.machine.change(ChaseState(brain, target.id))
-                return
+        if enemy.kind == CHASER and brain.player_on_platform():
+            brain.machine.change(ChaseState(brain))
+            return
 
         # Movement: walk at a steady speed; at an end of the platform, turn round.
         enemy.vx = enemy.direction * brain.tuning["patrol_speed"]
@@ -104,25 +103,16 @@ class PatrolState(EnemyState):
 class ChaseState(EnemyState):
     name = CHASE
 
-    def __init__(self, brain, target_id):
-        super().__init__(brain)
-        self.target_id = target_id
-
     def update(self, dt):
         brain = self.brain
         enemy = brain.enemy
         tuning = brain.tuning
+        target = brain.player
 
-        target = brain.players.get(self.target_id)
-        if target is None or not brain.is_on_or_above_platform(target):
-            # The target fell off, walked off or left the game. Switch to
-            # anyone else standing on the platform; if there's no one,
-            # transition back to patrolling.
-            target = brain.player_on_platform()
-            if target is None:
-                brain.machine.change(PatrolState(brain))
-                return
-            self.target_id = target.id
+        if not brain.is_on_or_above_platform():
+            # The player fell off or walked off: transition back to patrolling.
+            brain.machine.change(PatrolState(brain))
+            return
 
         # Movement (seek steering): work out the speed we want, then let
         # approach() change our speed toward it by at most chase_acceleration
@@ -146,13 +136,13 @@ class ChaseState(EnemyState):
 
 
 class EnemyBrain:
-    """Runs one enemy's state machine on the host. The enemy starts in PATROL."""
+    """Runs one enemy's state machine. The enemy starts in PATROL."""
 
-    def __init__(self, enemy, platform, start_center_x, players, settings):
+    def __init__(self, enemy, platform, start_center_x, player, settings):
         self.enemy = enemy
-        self.platform = platform  # {"x", "y", "width", "height", "solid"} from level.json
+        self.platform = platform  # {"x", "y", "width", "height", "solid"} from the level file
         self.start_center_x = start_center_x  # where it starts (and goes back to on a reset)
-        self.players = players  # the server's players (only read here)
+        self.player = player  # the world's Player (only read here)
         self.settings = settings
         self.machine = StateMachine()
         self.reset()
@@ -218,37 +208,16 @@ class EnemyBrain:
         return 0
 
     def player_on_platform(self):
-        """The in-game player standing on this enemy's platform closest to it, or None."""
-        on_platform = [player for player in self.players.values()
-                       if player.in_play and player.standing_on == self.enemy.platform]
-        if not on_platform:
-            return None
-        enemy_center = self.enemy.x + self.enemy.size / 2
-        return min(on_platform, key=lambda player: abs(player.x + self.player_width / 2 - enemy_center))
+        """True if the player is standing on this enemy's platform."""
+        return self.player.standing_on == self.enemy.platform
 
-    def touching_player(self):
-        """An in-game player whose hitbox overlaps the enemy's square, or None.
-        Players who just respawned (invulnerable) don't count."""
-        enemy = self.enemy
-        width, _ = hitbox_size(self.settings)
-        for player in self.players.values():
-            if not player.in_play or player.invulnerable:
-                continue
-            # The player's box right now (a thrown player is a smaller ball, see entities/player.py).
-            top, height = collision_box(player, self.settings)
-            if (player.x < enemy.x + enemy.size and player.x + width > enemy.x
-                    and top < enemy.y + enemy.size and top + height > enemy.y):
-                return player
-        return None
-
-    def is_on_or_above_platform(self, player):
+    def is_on_or_above_platform(self):
         """True while the player is standing on the platform or in the air above it.
 
         Jumping (even right over the enemy) keeps the chase going. Walking or
         jumping off the side, or falling below the platform's top, ends it.
         """
-        if not player.in_play:
-            return False
+        player = self.player
         center = player.x + self.player_width / 2
         above_or_on = player.y + hitbox_size(self.settings)[1] <= self.platform["y"] + 1
         return self.platform["x"] <= center <= self.platform["x"] + self.platform["width"] and above_or_on

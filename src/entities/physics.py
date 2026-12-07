@@ -20,7 +20,7 @@ second, accelerations in pixels per second squared. They approximate NSMBW's
 per-frame values (the exact internal values aren't published), converted
 with 1 block = 16 game units = 40 px at 60 frames per second.
 
-Only the host runs this (in GameServer); clients just draw the results.
+The game world (core/world.py) runs this for the player and the items every frame.
 """
 
 from entities.player import collision_box, hitbox_size
@@ -37,7 +37,7 @@ MOVING_PLATFORM_SLACK = 0.5
 def _fly(player, dt, settings, x_bounds):
     """Fly mode: move straight where WASD points, through everything."""
     speed = FLY_FAST_SPEED if player.run_held else FLY_SPEED
-    player.vx = player.input_x * speed  # sent to clients in snapshots
+    player.vx = player.input_x * speed  # so the animation shows them moving
     player.vy = 0.0
     if player.input_x != 0:
         player.facing = player.input_x
@@ -59,99 +59,69 @@ def approach(value, target, amount):
     return max(value - amount, target)
 
 
-def step_player(player, dt, settings, platforms=(), x_bounds=None, ceiling_y=None, flat_floor=True,
-                move_with_ground=False):
-    """Advance one player's physics by dt seconds, using their held buttons.
+def step_player(player, dt, settings, platforms=()):
+    """Advance the player's physics by dt seconds, using their held buttons.
 
-    platforms is the level's list (core/level.py). A platform with "solid"
-    false is one-way (jump up through it, land on top); a solid one blocks
-    you from every side. A None in the list is skipped (one that's off
-    screen, or that this player passes through right now).
+    platforms is a list from core/level.py. A platform with "solid" false is
+    one-way (jump up through it, land on top); a solid one blocks you from
+    every side. A None in the list is skipped (one that's off screen).
 
-    x_bounds is (left, right): how far left the player's hitbox can go and how
-    far right its right edge can go. None (the default) means the edges of
-    the screen; a left of None means no left wall at all.
-
-    ceiling_y, if given, is a ceiling the player's head can't go above (the
-    runner level's top of the screen). Without one you can jump off the top.
-
-    flat_floor: whether the ground strip along the bottom is a floor
-    everywhere. Runner levels turn it off: their ground is solid platforms
-    with gaps (pits) in it instead.
-
-    move_with_ground: a runner level where the whole world (ground and
-    obstacles) slides left together at player.ground_vx. Then every speed is
-    measured against the world instead of the screen, exactly as if the
-    world stood still and the screen moved: walking means walking speed
-    compared to the ground, standing still carries you left with it, and
-    the left edge of the screen sweeps along and pushes you.
+    Every speed is measured against the world under the player
+    (player.ground_vx): 0 almost everywhere, but in the scroller section the
+    whole world slides left, and walking means walking compared to it,
+    standing still carries you left with it, exactly as if the world stood
+    still and the screen moved.
     """
-    if x_bounds is None:
-        x_bounds = (0.0, settings["world"]["width"])
+    x_bounds = (0.0, settings["world"]["width"])  # the edges of the screen are walls
     if player.flying:
         _fly(player, dt, settings, x_bounds)
         return
     physics = settings["physics"]
-    # The speed everything is measured against: the moving world's, or the
-    # screen's (0) in every other level.
-    base_vx = player.ground_vx if move_with_ground else 0.0
-    if player.thrown:
-        # Thrown by another player (entities/carry.py): no control at all.
-        # They keep the throw's sideways speed and only fall, like a thrown
-        # player in NSMBW.
-        player.jump_buffer_left = 0.0
-        player.jump_rising = False
-        player.vy = min(player.vy + physics["gravity"] * dt, physics["max_fall_speed"])
-    else:
-        _update_horizontal_speed(player, dt, physics, base_vx)
-        _update_vertical_speed(player, dt, physics)
+    base_vx = player.ground_vx
+    _update_horizontal_speed(player, dt, physics, base_vx)
+    _update_vertical_speed(player, dt, physics)
     # Collide using the box for the player's state (entities/player.py
-    # collision_box: taller while carrying, a half-height ball while
-    # thrown). The collision code works on a body's y, so the player is
-    # moved to the box's top for it and back afterwards.
+    # collision_box: taller while carrying). The collision code works on a
+    # body's y, so the player is moved to the box's top for it and back afterwards.
     width, _ = hitbox_size(settings)
     box_top, box_height = collision_box(player, settings)
     offset = box_top - player.y
     player.y += offset
-    hit_wall, bumped_head = _move_and_collide(player, width, box_height, dt, settings, platforms, x_bounds,
-                                              ceiling_y, flat_floor, base_vx)
+    _, bumped_head = _move_and_collide(player, width, box_height, dt, settings, platforms, x_bounds, base_vx)
     player.y -= offset
     if bumped_head:
         player.jump_rising = False  # a bumped head ends the high (held) jump
-    if player.thrown and (player.on_ground or hit_wall or bumped_head):
-        # Control comes back once they hit something. They're still a ball
-        # (curled) until they stand up, just below.
-        player.thrown = False
-        player.curled = True
-        if player.on_ground:
-            # Landing from a throw stops them dead (no sliding): from here
-            # they just move with what they landed on.
-            player.vx = player.ground_vx
-    if player.curled:
-        _try_to_stand_up(player, settings, platforms, ceiling_y)
     # Remembered so next frame can tell a fresh jump press from a held button.
     player.jump_was_held = player.jump_held
 
 
-def step_item(item, dt, settings, size, platforms=(), x_bounds=None, ceiling_y=None, flat_floor=True,
-              move_with_ground=False):
+def step_item(item, dt, settings, size, platforms=()):
     """Advance one item's physics by dt seconds (an item no one is carrying).
 
-    It falls, lands on platforms and stops at walls exactly like a player
+    It falls, lands on platforms and stops at walls exactly like the player
     (the same collision code), but has no controls: in the air it keeps its
     sideways speed, and the moment it lands it stops dead (no sliding),
     "stopped" meaning moving along with what it rests on (item.ground_vx).
-    size is its (width, height). The other arguments mean the same as in step_player.
+    size is its (width, height).
     """
-    if x_bounds is None:
-        x_bounds = (0.0, settings["world"]["width"])
+    x_bounds = (0.0, settings["world"]["width"])
     physics = settings["physics"]
     item.vy = min(item.vy + physics["gravity"] * dt, physics["max_fall_speed"])
-    base_vx = item.ground_vx if move_with_ground else 0.0
     width, height = size
-    _move_and_collide(item, width, height, dt, settings, platforms, x_bounds, ceiling_y, flat_floor, base_vx)
+    _move_and_collide(item, width, height, dt, settings, platforms, x_bounds, item.ground_vx)
     if item.on_ground:
         item.vx = item.ground_vx
+
+
+def step_walker(enemy, dt, settings, platforms=()):
+    """Advance a walking goblin (core/world.py) by dt seconds: it keeps its
+    sideways speed, falls, and lands on platforms like an item. Returns True
+    if it walked into a wall (the side of the screen or of a solid block)."""
+    physics = settings["physics"]
+    enemy.vy = min(enemy.vy + physics["gravity"] * dt, physics["max_fall_speed"])
+    x_bounds = (0.0, settings["world"]["width"])
+    hit_wall, _ = _move_and_collide(enemy, enemy.size, enemy.size, dt, settings, platforms, x_bounds, 0.0)
+    return hit_wall
 
 
 def _update_horizontal_speed(player, dt, physics, base_vx):
@@ -164,9 +134,9 @@ def _update_horizontal_speed(player, dt, physics, base_vx):
         # Turn to face the held direction straight away (also mid-skid and
         # in the air), like Mario does.
         player.facing = direction
-    # A level can make moving left faster ("left_speed_multiplier" in its
-    # "physics"; level 2 uses it so backing away from obstacles is easier).
-    # It scales the top speeds and how quickly you reach them.
+    # The level (or its scroller section) can make moving left faster
+    # ("left_speed_multiplier" in its "physics", e.g. so backing away from
+    # obstacles is easier). It scales the top speeds and how quickly you reach them.
     boost = physics.get("left_speed_multiplier", 1.0) if direction < 0 else 1.0
     walk_speed = physics["walk_speed"] * boost
     run_speed = physics["run_speed"] * boost
@@ -179,12 +149,10 @@ def _update_horizontal_speed(player, dt, physics, base_vx):
 
     if direction == 0:
         # No direction held: slide to a stop (barely slow down in the air).
-        # "A stop" means moving with whatever you're standing on, so on a
-        # runner level's moving obstacle you ease into riding along with it,
-        # and after jumping off one you keep drifting with it. All speeds
-        # here are speeds on the screen, so stepping onto or off a moving
-        # obstacle never suddenly changes how fast you're going.
-        target = player.ground_vx - base_vx  # 0 when the whole world moves
+        # "A stop" means moving along with the world under you (vx here is
+        # already compared to it), so in the scroller section standing still
+        # drifts you left with everything else.
+        target = 0.0
         rate = physics["deceleration"] if player.on_ground else physics["air_deceleration"]
     elif vx * direction < 0:
         # Pushing against the way we're moving: skid (on the ground).
@@ -261,31 +229,14 @@ def _keep_inside(body, width, x_bounds):
     return x
 
 
-def _try_to_stand_up(player, settings, platforms, ceiling_y):
-    """A curled-up player (just landed from a throw) stands up, if there is
-    room above them for their whole hitbox. The feet stay where the ball's
-    bottom is. With no room (thrown into a low gap) they stay a ball and
-    can roll along until there is."""
-    width, height = hitbox_size(settings)
-    ball_top, ball_height = collision_box(player, settings)
-    standing_y = ball_top + ball_height - height  # feet at the ball's bottom
-    if ceiling_y is not None and standing_y < ceiling_y:
-        return
-    if overlaps_solid(player.x, standing_y, width, height, platforms):
-        return
-    player.y = standing_y
-    player.curled = False
-
-
-def _move_and_collide(body, width, height, dt, settings, platforms, x_bounds, ceiling_y, flat_floor, base_vx):
+def _move_and_collide(body, width, height, dt, settings, platforms, x_bounds, base_vx):
     """Move a player or an item (body: anything with x, y, vx, vy, on_ground
     and standing_on) by its speed, and keep it out of the platforms, the
     screen edges and the floor. Its hitbox is width x height.
 
     Returns (hit_wall, bumped_head): whether it was pushed back sideways (by
     a screen edge or the side of a solid platform) and whether it hit
-    something above it this frame. A thrown player uses these to get
-    control back (step_player).
+    something above it this frame.
     """
     world = settings["world"]
     present = [(index, platform) for index, platform in enumerate(platforms) if platform is not None]
@@ -294,7 +245,9 @@ def _move_and_collide(body, width, height, dt, settings, platforms, x_bounds, ce
     hit_wall = False
     bumped_head = False
 
-    old_bottom = body.y + height  # where the feet were before this frame's move
+    old_top = body.y  # where the body was before this frame's move
+    old_bottom = body.y + height
+    was_on_ground = body.on_ground
 
     # Move sideways first and fix any overlap with a solid platform, then move
     # up/down and fix that. Doing one axis at a time means we always know which
@@ -322,10 +275,16 @@ def _move_and_collide(body, width, height, dt, settings, platforms, x_bounds, ce
     # inside one without moving, e.g. a platform placed on top of a player.)
     # Speed is only stopped if the body is moving into the platform
     # (compared to base_vx, so compared to the world when the whole world
-    # moves). If it is the platform that moved into them (a runner obstacle
+    # moves). If it is the platform that moved into them (a scroller obstacle
     # pushing them left), they keep their speed, so they can still run away from it.
     for _, platform in solid:
         if _overlaps(body, width, height, platform):
+            if _was_above_or_below(platform, old_top, old_bottom, dt):
+                # A platform moving up/down ran into the body from above or
+                # below (e.g. coming down onto your head as you jump). That
+                # is an up/down hit, so leave it to the up/down pass below
+                # instead of shoving the body out to the side.
+                continue
             hit_wall = True
             if body.x + width / 2 < platform["x"] + platform["width"] / 2:
                 body.x = platform["x"] - width  # pushed out to the left
@@ -336,12 +295,6 @@ def _move_and_collide(body, width, height, dt, settings, platforms, x_bounds, ce
 
     body.y += body.vy * dt
 
-    # Most levels have no ceiling (they go above the top of the screen).
-    if ceiling_y is not None and body.y < ceiling_y:
-        body.y = ceiling_y
-        body.vy = 0.0
-        bumped_head = True
-
     body.on_ground = False
     body.standing_on = None
 
@@ -349,14 +302,30 @@ def _move_and_collide(body, width, height, dt, settings, platforms, x_bounds, ce
     # one from below bumps your head.
     for index, platform in solid:
         if _overlaps(body, width, height, platform):
-            if body.vy >= 0:
+            # Which side to push out of: normally decided by the body's
+            # speed (falling = land on top, rising = bump head). For a
+            # platform moving up/down, it's where the body was compared with
+            # the platform before this frame, because a platform coming down
+            # can hit someone who is falling more slowly than it moves.
+            # (Someone standing on the ground under it still ends up on top
+            # of it, so they never get stuck inside it.)
+            below = body.vy < 0
+            if platform.get("vy", 0) != 0 and not was_on_ground:
+                below = old_top >= _bottom_before(platform, dt) - MOVING_PLATFORM_SLACK
+            if not below:
                 body.y = platform["y"] - height
                 body.on_ground = True
-                body.standing_on = index  # enemies use this to notice players
+                body.standing_on = index  # enemies use this to notice the player
+                body.vy = 0.0
             else:
                 body.y = platform["y"] + platform["height"]
                 bumped_head = True
-            body.vy = 0.0
+                # Leave the bump moving at least as fast as the platform
+                # moves down (0 for one that's still or rising). With vy = 0
+                # a platform coming down would catch the body again every
+                # frame before gravity could build up any speed, and it would
+                # stick to the underside all the way down.
+                body.vy = max(0.0, platform.get("vy", 0))
 
     # One-way platforms (like NSMBW's sky platforms): you can jump up through
     # them from below and land on top. A body only lands while falling, and
@@ -380,14 +349,39 @@ def _move_and_collide(body, width, height, dt, settings, platforms, x_bounds, ce
                 body.standing_on = index
                 break
 
-    # The ground strip along the bottom of the screen.
+    # The ground strip along the bottom of the level.
     floor_y = world["height"] - world["ground_height"] - height
-    if flat_floor and body.y >= floor_y:
+    if body.y >= floor_y:
         body.y = floor_y
         body.vy = 0.0
         body.on_ground = True
 
     return hit_wall, bumped_head
+
+
+def _bottom_before(platform, dt):
+    """Where a platform's bottom edge was before it moved this frame (moving
+    platforms carry their speed as vx/vy, core/level.py). A retracting wall
+    only moves its top (its vy is its top's speed); its bottom stays put."""
+    if platform.get("wall"):
+        return platform["y"] + platform["height"]
+    return platform["y"] - platform.get("vy", 0) * dt + platform["height"]
+
+
+def _was_above_or_below(platform, old_top, old_bottom, dt):
+    """True if a platform moving up/down was fully above or fully below the
+    body (top old_top, bottom old_bottom) before this frame, i.e. any overlap
+    now comes from an up/down hit, not a sideways one."""
+    if platform.get("vy", 0) == 0:
+        return False
+    bottom_before = _bottom_before(platform, dt)
+    top_before = platform["y"] - platform["vy"] * dt
+    # Feet at the top's new spot also count as above: something riding a
+    # wall's top down was just moved there with it (core/world.py
+    # _move_walls), and may sit a rounding error inside it.
+    top = max(top_before, platform["y"])
+    return (old_top >= bottom_before - MOVING_PLATFORM_SLACK
+            or old_bottom <= top + MOVING_PLATFORM_SLACK)
 
 
 def overlaps_solid(x, y, width, height, platforms):

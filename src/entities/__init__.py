@@ -1,1 +1,1 @@
-"""Game entities shared by the server and the client."""
+"""Game entities: the player, enemies and items, and their physics."""

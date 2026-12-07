@@ -1,30 +1,57 @@
 """Colors and drawing helpers used by every screen.
 
-Every character's hitbox is the same width x height upright rectangle, and
-each character's sprite (core/assets.py) is drawn standing in it, its idle
+The player's hitbox is a width x height upright rectangle, and the
+character's sprite (core/assets.py) is drawn standing in it, its idle
 frame as big as fits (draw_character_frame). A character or enemy whose picture is missing is drawn as a plain
 shape filling its hitbox instead. Items are shapes filling theirs (a green
 ball, a grey bomb, an orange pill).
 """
 
+import random
+
 from pyray import *
 
-from core.level import BALL, BOMB, CHASER, STUN
+from core.level import BALL, BOMB, CANNON_BARREL, CHASER, RETRACT_DOWN, RETRACT_LEFT, RETRACT_RIGHT, STUN
 from entities.enemy import CHASE
-from entities.player import TEAM_BLUE, TEAM_RED
+from entities.player import COLOR_BLUE, COLOR_RED
+from ui.text import draw_text, measure_text
 
-BACKGROUND_COLOR = Color(222, 240, 252, 255)  # very light sky blue
+BACKGROUND_COLOR = Color(222, 240, 252, 255)  # very light sky blue (the menus)
 TEXT_COLOR = Color(35, 35, 45, 255)
 MUTED_TEXT_COLOR = Color(110, 110, 125, 255)
 
-TEAM_COLORS = {
-    TEAM_BLUE: Color(45, 110, 230, 255),
-    TEAM_RED: Color(220, 55, 55, 255),
+# The two versions of every character (picked on the character select
+# screen), for highlights and for a character whose picture is missing.
+PLAYER_COLORS = {
+    COLOR_BLUE: Color(45, 110, 230, 255),
+    COLOR_RED: Color(220, 55, 55, 255),
 }
-TEAM_OUTLINE_COLORS = {
-    TEAM_BLUE: Color(20, 50, 120, 255),
-    TEAM_RED: Color(110, 20, 20, 255),
+PLAYER_OUTLINE_COLORS = {
+    COLOR_BLUE: Color(20, 50, 120, 255),
+    COLOR_RED: Color(110, 20, 20, 255),
 }
+
+# The sky behind the level: a sky blue that gets a little deeper towards the
+# top of the screen, a sun, and clouds (see make_clouds / draw_sky).
+SKY_TOP_COLOR = Color(92, 168, 235, 255)
+SKY_BOTTOM_COLOR = Color(165, 214, 248, 255)
+# Near clouds are white; far ones fade a little towards the sky's blue.
+CLOUD_NEAR_COLOR = (255, 255, 255)
+CLOUD_FAR_COLOR = (214, 234, 250)
+CLOUD_SHADE = 0.9  # a cloud's underside is its color times this (a bit darker)
+# Every cloud has its own depth: it moves up and down this many times as fast
+# as the level (smaller = farther away, smaller and paler).
+CLOUD_DEPTH_NEAR = 0.6
+CLOUD_DEPTH_FAR = 0.25
+# About how many clouds are on screen at once.
+CLOUDS_PER_SCREEN = 3.5
+# The sun: where it sits on the screen, from the top-right corner (it's so
+# far away it never moves).
+SUN_X, SUN_Y = 280, 150
+SUN_RADIUS = 46
+SUN_COLOR = Color(255, 226, 100, 255)
+SUN_CENTER_COLOR = Color(255, 244, 175, 255)
+SUN_GLOW_COLOR = Color(255, 252, 225, 150)  # at the middle; it fades to nothing at the edge
 
 # The level: the ground, the platforms and the flag. (The block grid is only
 # drawn in the level editor.)
@@ -63,15 +90,17 @@ ITEM_COLORS = {
     STUN: (Color(255, 150, 40, 255), Color(150, 70, 0, 255)),    # orange pill
 }
 
-# Retracting walls: darker, bluer stone than solid platforms, with a stripe
-# along the top, so they stand out as something that can move.
+# Retracting walls: darker, bluer stone than solid platforms, with a green
+# stripe (the pressure plates' green) along the edge that moves (the top of
+# an upright wall, the far end of a sliding floor), so they stand out as
+# something that can move, and something a plate opens.
 WALL_COLOR = Color(85, 95, 125, 255)
-WALL_TOP_COLOR = Color(235, 190, 40, 255)
+WALL_TOP_COLOR = Color(160, 230, 150, 255)  # the plates' green, so players link the two
 WALL_OUTLINE_COLOR = Color(40, 45, 65, 255)
-# Pressure plates: a thin yellow slab that goes flat and green when pressed.
-PLATE_COLOR = Color(235, 190, 40, 255)
-PLATE_PRESSED_COLOR = Color(90, 200, 90, 255)
-PLATE_OUTLINE_COLOR = Color(90, 70, 10, 255)
+# Pressure plates: a thin light green slab that goes flat and a deeper green when pressed.
+PLATE_COLOR = Color(160, 230, 150, 255)
+PLATE_PRESSED_COLOR = Color(70, 170, 80, 255)
+PLATE_OUTLINE_COLOR = Color(40, 100, 45, 255)
 PLATE_HEIGHT = 8  # pixels it sticks up above the floor
 PLATE_PRESSED_HEIGHT = 3
 
@@ -96,7 +125,7 @@ def draw_sprite_in_box(texture, x, y, width, height, facing=1, tint=WHITE):
     draw_texture_pro(texture, source, destination, Vector2(0, 0), 0.0, tint)
 
 
-def draw_character_frame(frames, frame, x, y, width, height, facing=1, tint=WHITE, rotation=0.0, progress=0.0):
+def draw_character_frame(frames, frame, x, y, width, height, facing=1, tint=WHITE, progress=0.0):
     """Draw one frame of a character's animation for the width x height
     hitbox at (x, y).
 
@@ -107,8 +136,7 @@ def draw_character_frame(frames, frame, x, y, width, height, facing=1, tint=WHIT
     frame fit the hitbox, so the character stays the same size whatever it
     does (a frame with arms up or a leg out just reaches outside the box).
     Frames are made with the body in the middle and the feet at the bottom,
-    so they line up on the hitbox's bottom middle. The curled-up "ball" is
-    centered in the hitbox instead and turned by rotation degrees.
+    so they line up on the hitbox's bottom middle.
     """
     idle = frames["idle"]
     texture = frames.get(frame, idle)
@@ -119,28 +147,16 @@ def draw_character_frame(frames, frame, x, y, width, height, facing=1, tint=WHIT
     drawn_height = texture.height * scale
     # A negative source width mirrors the picture (sprites face right).
     source = Rectangle(0, 0, texture.width * (1 if facing >= 0 else -1), texture.height)
-    if frame == "ball":
-        # Rotate around its middle: draw_texture_pro turns the picture around
-        # `origin`, measured from the destination's corner, so the
-        # destination's position is where the middle goes.
-        destination = Rectangle(x + width / 2, y + height / 2, drawn_width, drawn_height)
-        origin = Vector2(drawn_width / 2, drawn_height / 2)
-        draw_texture_pro(texture, source, destination, origin, rotation, tint)
-        return
     destination = Rectangle(x + width / 2 - drawn_width / 2, y + height - drawn_height, drawn_width, drawn_height)
     draw_texture_pro(texture, source, destination, Vector2(0, 0), 0.0, tint)
 
 
-def draw_character(x, y, width, height, team, faint=False):
-    """Draw a team-colored rectangle filling the width x height box at (x, y)
-    (for a character whose picture is missing).
-
-    faint draws it see-through (a just-respawned player blinks between the two).
-    """
+def draw_character(x, y, width, height, color):
+    """Draw a blue or red rectangle filling the width x height box at (x, y)
+    (for a character whose picture is missing)."""
     box = Rectangle(x, y, width, height)
-    alpha = 0.3 if faint else 1.0
-    draw_rectangle_rec(box, color_alpha(TEAM_COLORS[team], alpha))
-    draw_rectangle_lines_ex(box, OUTLINE_THICKNESS, color_alpha(TEAM_OUTLINE_COLORS[team], alpha))
+    draw_rectangle_rec(box, PLAYER_COLORS[color])
+    draw_rectangle_lines_ex(box, OUTLINE_THICKNESS, PLAYER_OUTLINE_COLORS[color])
 
 
 def draw_grid(world, view_left, view_top):
@@ -157,23 +173,131 @@ def draw_grid(world, view_left, view_top):
         draw_line(first_x, grid_y, right, grid_y, GRID_COLOR)
 
 
-def draw_level(world, platforms, decorations, flag_area, view_left=0, ground_strip=True, plates=()):
-    """Draw the ground strip along the bottom, the decorations, the platforms
-    (retracting walls included), the pressure plates and the flag.
+def make_clouds(screen_width, screen_height, level_top, seed=7):
+    """Scatter clouds over the whole sky of a level, each with its own
+    random shape and depth, at spots that are the same every run (seed).
+    level_top is the highest world y the camera can show.
 
-    platforms and decorations are the ones to draw (in level coordinates),
+    Returns a list of clouds, farthest first (the drawing order), each a
+    dict: x, y (where it is on screen while the camera is at the bottom of
+    the level), depth (see CLOUD_DEPTH_NEAR), puffs [(x, y, radius)] from
+    its middle, color and shade (its underside)."""
+    rng = random.Random(seed)
+    climb = max(0.0, -level_top)  # how far up the camera can go
+    average_depth = (CLOUD_DEPTH_NEAR + CLOUD_DEPTH_FAR) / 2
+    count = max(3, round(CLOUDS_PER_SCREEN * (climb * average_depth + screen_height) / screen_height))
+    clouds = []
+    for index in range(count):
+        depth = rng.uniform(CLOUD_DEPTH_FAR, CLOUD_DEPTH_NEAR)
+        # Spread evenly up the climb: cloud number index sits about
+        # index / count of the way up (with some randomness), from just above
+        # the ground to the top of the sky this cloud's depth passes through.
+        fraction = (index + rng.uniform(0.1, 0.9)) / count
+        bottom = screen_height * 0.7
+        top = -climb * depth - screen_height * 0.1
+        y = bottom + (top - bottom) * fraction
+        # Across the screen (partly off either edge is fine), not right
+        # beside either of the last two clouds, so they don't pile up.
+        recent = [cloud["x"] for cloud in clouds[-2:]]
+        for _ in range(20):
+            x = rng.uniform(-60, screen_width + 60)
+            if all(abs(x - other) > screen_width / 4 for other in recent):
+                break
+        # Near clouds are bigger and whiter than far ones.
+        nearness = (depth - CLOUD_DEPTH_FAR) / (CLOUD_DEPTH_NEAR - CLOUD_DEPTH_FAR)
+        size = (0.7 + 0.9 * nearness) * rng.uniform(0.85, 1.2)
+        rgb = [far + (near - far) * nearness for near, far in zip(CLOUD_NEAR_COLOR, CLOUD_FAR_COLOR)]
+        clouds.append({"x": x, "y": y, "depth": depth, "puffs": _cloud_puffs(rng, size),
+                       "color": Color(*[int(c) for c in rgb], 255),
+                       "shade": Color(*[int(c * CLOUD_SHADE) for c in rgb], 255)})
+    clouds.sort(key=lambda cloud: cloud["depth"])  # far ones first, so near ones cover them
+    return clouds
+
+
+def _cloud_puffs(rng, size):
+    """A random cloud shape: the circles ("puffs") it's made of, as
+    (x, y, radius) from its middle. Three kinds: a heap (big in the middle),
+    a long flat streak, or a small one of a few puffs.
+
+    Each puff is placed so it overlaps the one before it by a good part of
+    their size, so a cloud is always one connected shape (never a row of
+    separate balls), and they all sit on a shared flat bottom line."""
+    kind = rng.choice(("heap", "heap", "streak", "small"))
+    count = {"heap": rng.randint(4, 6), "streak": rng.randint(5, 7), "small": rng.randint(3, 4)}[kind]
+    radii = []
+    for index in range(count):
+        middle = 1 - abs(index / (count - 1) - 0.5) * 2  # 1 in the middle, 0 at the ends
+        if kind == "heap":
+            radius = 18 + 22 * middle
+        elif kind == "streak":
+            radius = 13 + 7 * middle
+        else:
+            radius = 14 + 6 * middle
+        radii.append(radius * rng.uniform(0.85, 1.15) * size)
+    # Side by side, each center this fraction of the two radii from the last.
+    xs = [0.0]
+    for left, right in zip(radii, radii[1:]):
+        xs.append(xs[-1] + (left + right) * rng.uniform(0.5, 0.65))
+    middle_x = (xs[0] + xs[-1]) / 2
+    bottom = max(radii) * 0.35  # the flat bottom line, a little below the middle
+    return [(x - middle_x, bottom - radius, radius) for x, radius in zip(xs, radii)]
+
+
+def draw_sky(screen_width, screen_height, clouds, camera_y, drift=0.0):
+    """The sky behind the level, in screen pixels (draw it first, outside
+    the camera): the blue, the sun, then every cloud that's on screen. Each
+    cloud shifts its own depth times as far as the level when the camera
+    moves, so far clouds drift by slower than near ones.
+
+    drift (pixels) slides the clouds sideways, wrapping round the screen
+    (the menus pass the time, so their clouds float by slowly)."""
+    draw_rectangle_gradient_v(0, 0, screen_width, screen_height, SKY_TOP_COLOR, SKY_BOTTOM_COLOR)
+    _draw_sun(screen_width)
+    wrap = screen_width + 2 * CLOUD_WRAP_MARGIN
+    for cloud in clouds:
+        screen_y = cloud["y"] - camera_y * cloud["depth"]
+        if not -150 < screen_y < screen_height + 150:
+            continue
+        x = cloud["x"]
+        if drift:
+            x = (x + drift * cloud["depth"] + CLOUD_WRAP_MARGIN) % wrap - CLOUD_WRAP_MARGIN
+        _draw_cloud(cloud, x, screen_y)
+
+
+CLOUD_WRAP_MARGIN = 220  # drifting clouds wrap round this far past the screen's edges
+
+
+def _draw_sun(screen_width):
+    """A soft glow (fading out from the middle) around a yellow disc with a
+    paler middle, SUN_X from the screen's right edge."""
+    center = Vector2(screen_width - SUN_X, SUN_Y)
+    draw_circle_gradient(center, SUN_RADIUS * 2.4, SUN_GLOW_COLOR,
+                         Color(SUN_GLOW_COLOR.r, SUN_GLOW_COLOR.g, SUN_GLOW_COLOR.b, 0))
+    draw_circle_v(center, SUN_RADIUS, SUN_COLOR)
+    draw_circle_v(center, SUN_RADIUS * 0.72, SUN_CENTER_COLOR)
+
+
+def _draw_cloud(cloud, x, y):
+    """One cloud with its middle at (x, y): its puffs over a darker copy of
+    them shifted down a little, which shows as a shaded underside."""
+    for puff_x, puff_y, radius in cloud["puffs"]:
+        draw_circle_v(Vector2(x + puff_x, y + puff_y + max(3.0, radius * 0.22)), radius, cloud["shade"])
+    for puff_x, puff_y, radius in cloud["puffs"]:
+        draw_circle_v(Vector2(x + puff_x, y + puff_y), radius, cloud["color"])
+
+
+def draw_level(world, platforms, decorations, flag_area, plates=()):
+    """Draw the ground strip along the bottom, the decorations, the platforms
+    (retracting walls and the scroller section's floor included), the
+    pressure plates and the flag.
+
+    platforms and decorations are the ones to draw (in world positions),
     flag_area is the flag's (x, y, width, height) or None if there's no flag,
-    and view_left is the level x at the left of the screen (runner levels
-    scroll), so the ground covers whatever part of the level is on screen.
-    ground_strip=False leaves the strip out: runner levels' ground comes in
-    pieces (with gaps for pits) among the platforms instead. plates is a
-    list of (plate, pressed).
+    and plates is a list of (plate, pressed).
     """
-    if ground_strip:
-        ground_top = world["height"] - world["ground_height"]
-        left = int(view_left)
-        draw_rectangle(left, ground_top, world["width"] + 1, world["ground_height"], GROUND_COLOR)
-        draw_rectangle(left, ground_top, world["width"] + 1, 7, GROUND_TOP_COLOR)
+    ground_top = world["height"] - world["ground_height"]
+    draw_rectangle(0, ground_top, world["width"] + 1, world["ground_height"], GROUND_COLOR)
+    draw_rectangle(0, ground_top, world["width"] + 1, 7, GROUND_TOP_COLOR)
 
     # Decorations first, so they sit behind the platforms instead of tinting them.
     for decoration in decorations:
@@ -189,15 +313,24 @@ def draw_level(world, platforms, decorations, flag_area, view_left=0, ground_str
 
 def draw_platform(platform):
     x, y, width, height = int(platform["x"]), int(platform["y"]), int(platform["width"]), int(platform["height"])
-    if height <= 0:
-        return  # a retracting wall that's all the way down
+    if height <= 0 or width <= 0 or platform.get("cannon"):
+        # A retracting wall that's all the way down, or a scroller floor
+        # piece cut away. (Spawner cannons are drawn by draw_cannon.)
+        return
     if platform.get("wall"):
-        # Only the part above its bottom edge exists (core/level.py
-        # wall_now), so it looks like it sinks into the platform under it.
+        # Only the part that's still out is drawn (core/level.py wall_now),
+        # so it looks like it sinks into the platform under it (or slides
+        # into its end). The green stripe is on the edge that moves.
         draw_rectangle(x, y, width, height, WALL_COLOR)
-        draw_rectangle(x, y, width, min(5, height), WALL_TOP_COLOR)
+        retract = platform.get("retract", RETRACT_DOWN)
+        if retract == RETRACT_LEFT:
+            draw_rectangle(x + width - min(5, width), y, min(5, width), height, WALL_TOP_COLOR)
+        elif retract == RETRACT_RIGHT:
+            draw_rectangle(x, y, min(5, width), height, WALL_TOP_COLOR)
+        else:
+            draw_rectangle(x, y, width, min(5, height), WALL_TOP_COLOR)
         draw_rectangle_lines_ex(Rectangle(x, y, width, height), 2.0, WALL_OUTLINE_COLOR)
-    elif platform.get("ground"):  # a piece of a runner level's ground
+    elif platform.get("ground"):  # a piece of the scroller section's floor
         draw_rectangle(x, y, width, height, GROUND_COLOR)
         draw_rectangle(x, y, width, 7, GROUND_TOP_COLOR)
     elif platform["solid"]:
@@ -278,157 +411,114 @@ def draw_item(item, width, height):
     draw_circle_v(center, radius - OUTLINE_THICKNESS, color)
 
 
-def draw_infinity(center_x, center_y, size, color):
-    """An infinity sign (two loops side by side), size pixels wide. Drawn
-    with shapes because the game's font has no infinity character."""
-    thickness = max(2.0, size / 10)
-    # The loops overlap by one line's thickness, so they join in the middle.
-    radius = (size + thickness) / 4
-    for side in (-1, 1):
-        loop_x = center_x + side * (radius - thickness / 2)
-        draw_ring(Vector2(loop_x, center_y), radius - thickness, radius, 0, 360, 36, color)
-
-
 PROGRESS_BAR_COLOR = Color(255, 255, 255, 200)
 PROGRESS_BAR_OUTLINE_COLOR = Color(70, 80, 100, 255)
 
 
-def draw_progress_bar(center_x, top, bottom, progress_by_team):
-    """A vertical bar from the start (bottom) to the flag (top), with each
-    team's arrow beside it pointing in at the bar: blue on the left, red on
-    the right.
+# The part of a character's idle picture shown as their head on the progress
+# bar (from the top): the four characters' necks are 30-43% of the way down.
+HEAD_FRACTION = 0.4
+HEAD_HEIGHT = 30  # pixels the head is drawn on the progress bar
 
-    progress_by_team: team -> 0.0 (start) .. 1.0 (at the flag), or None for
-    a team with nobody in the game (no arrow is drawn).
+
+def draw_progress_bar(x, top, bottom, progress, head_texture, color):
+    """A vertical bar from the start (bottom) to the flag (top), with a small
+    flag above it and the player's head beside it at their progress
+    (0.0 = start, 1.0 = at the flag), with a little arrow pointing at the bar.
+
+    head_texture is the character's idle picture (only its top HEAD_FRACTION
+    is drawn); None draws a circle in color instead.
     """
     bar_width = 10
-    bar = Rectangle(center_x - bar_width / 2, top, bar_width, bottom - top)
+    bar = Rectangle(x - bar_width / 2, top, bar_width, bottom - top)
     draw_rectangle_rec(bar, PROGRESS_BAR_COLOR)
     draw_rectangle_lines_ex(bar, 2, PROGRESS_BAR_OUTLINE_COLOR)
-    # A small flag above the bar marks the goal end.
-    draw_flag(center_x - 4, top - 34, 22, 30)
+    draw_flag(x - 4, top - 34, 22, 30)  # the goal end
 
-    arrow_length = 22
-    arrow_half_height = 11
-    gap = 4  # between the arrow's tip and the bar
-    for team, progress in progress_by_team.items():
-        if progress is None:
-            continue
-        y = bottom - progress * (bottom - top)
-        if team == TEAM_BLUE:
-            tip_x = center_x - bar_width / 2 - gap  # on the left, pointing right
-            base_x = tip_x - arrow_length
-            # draw_triangle wants its corners counter-clockwise (as seen on screen).
-            corners = (Vector2(base_x, y - arrow_half_height), Vector2(base_x, y + arrow_half_height),
-                       Vector2(tip_x, y))
-        else:
-            tip_x = center_x + bar_width / 2 + gap  # on the right, pointing left
-            base_x = tip_x + arrow_length
-            corners = (Vector2(base_x, y + arrow_half_height), Vector2(base_x, y - arrow_half_height),
-                       Vector2(tip_x, y))
-        draw_triangle(*corners, TEAM_COLORS[team])
-        draw_triangle_lines(*corners, TEAM_OUTLINE_COLORS[team])
-
-
-def draw_runner_progress_bar(left, right, floor_y, floor_height, progress):
-    """The runner level's progress bar: lying inside the middle floor (the
-    floor_height-tall strip at floor_y) from left (start) to right (end of
-    the course). Both teams are at the same point (they dodge the same
-    obstacles), so blue's arrow sits above the bar pointing down at it and
-    red's below pointing up, side by side."""
-    center_y = floor_y + floor_height / 2
-    bar_height = 8
-    bar = Rectangle(left, center_y - bar_height / 2, right - left, bar_height)
-    draw_rectangle_rec(bar, PROGRESS_BAR_COLOR)
-    draw_rectangle_lines_ex(bar, 2, PROGRESS_BAR_OUTLINE_COLOR)
-    draw_flag(right + 6, center_y - 22, 18, 26)  # the goal end
-
-    x = left + progress * (right - left)
-    half_width = 9
-    gap = 2  # between an arrow's tip and the bar
-    top_of_bar = center_y - bar_height / 2
-    bottom_of_bar = center_y + bar_height / 2
-    arrow_length = (floor_height - bar_height) / 2 - gap - 1  # fits inside the floor
+    y = bottom - progress * (bottom - top)
+    # A small arrow on the right of the bar, pointing left at it, with the head after it.
+    tip_x = x + bar_width / 2 + 3
+    base_x = tip_x + 10
     # draw_triangle wants its corners counter-clockwise (as seen on screen).
-    blue = (Vector2(x - half_width, top_of_bar - gap - arrow_length), Vector2(x, top_of_bar - gap),
-            Vector2(x + half_width, top_of_bar - gap - arrow_length))
-    red = (Vector2(x + half_width, bottom_of_bar + gap + arrow_length), Vector2(x, bottom_of_bar + gap),
-           Vector2(x - half_width, bottom_of_bar + gap + arrow_length))
-    for team, corners in ((TEAM_BLUE, blue), (TEAM_RED, red)):
-        draw_triangle(*corners, TEAM_COLORS[team])
-        draw_triangle_lines(*corners, TEAM_OUTLINE_COLORS[team])
-
-
-def draw_banner(title, subtitle, color, screen_width, screen_height):
-    """A big message across the middle of the screen (e.g. "LEVEL COMPLETE!")."""
-    height = 130
-    top = screen_height / 2 - height / 2
-    draw_rectangle(0, int(top), screen_width, height, Color(20, 20, 28, 230))
-    draw_text_centered(title, screen_width / 2, top + 18, 56, color)
-    draw_text_centered(subtitle, screen_width / 2, top + 86, 24, RAYWHITE)
-
-
-def draw_own_marker(center_x, bottom_y, color):
-    """A small triangle pointing down, its tip at (center_x, bottom_y): marks
-    which character is ours."""
-    half_width, height = 8, 11
-    # draw_triangle wants its corners counter-clockwise (as seen on screen).
-    corners = (Vector2(center_x - half_width, bottom_y - height), Vector2(center_x, bottom_y),
-               Vector2(center_x + half_width, bottom_y - height))
+    corners = (Vector2(base_x, y + 7), Vector2(base_x, y - 7), Vector2(tip_x, y))
     draw_triangle(*corners, color)
-    draw_triangle_lines(*corners, TEXT_COLOR)
+    draw_triangle_lines(*corners, PROGRESS_BAR_OUTLINE_COLOR)
+    head_left = base_x + 3
+    if head_texture is None:
+        draw_circle_v(Vector2(head_left + HEAD_HEIGHT / 2, y), HEAD_HEIGHT / 2, color)
+        return
+    source_height = head_texture.height * HEAD_FRACTION
+    scale = HEAD_HEIGHT / source_height
+    source = Rectangle(0, 0, head_texture.width, source_height)
+    destination = Rectangle(head_left, y - HEAD_HEIGHT / 2, head_texture.width * scale, HEAD_HEIGHT)
+    draw_texture_pro(head_texture, source, destination, Vector2(0, 0), 0.0, WHITE)
 
 
-ESCAPE_DOT_COLOR = Color(255, 140, 0, 255)  # orange
-ESCAPE_DOT_OUTLINE_COLOR = Color(120, 55, 0, 255)
-
-
-def draw_escape_dots(center_x, center_y, count):
-    """A row of count orange dots centered on (center_x, center_y): how many
-    more SPACE presses a carried player needs to break free."""
-    radius = 5
-    spacing = 16  # between dot centers
-    first_x = center_x - (count - 1) * spacing / 2
-    for number in range(count):
-        center = Vector2(first_x + number * spacing, center_y)
-        draw_circle_v(center, radius + 1.5, ESCAPE_DOT_OUTLINE_COLOR)
-        draw_circle_v(center, radius, ESCAPE_DOT_COLOR)
-
-
-def draw_text_centered(text, center_x, y, font_size, color):
-    """Draw text horizontally centered on center_x."""
-    width = measure_text(text, font_size)
-    draw_text(text, int(center_x - width / 2), int(y), font_size, color)
+def format_time(seconds):
+    """A stopwatch time like 1:05 (minutes and seconds)."""
+    minutes, seconds = divmod(int(seconds), 60)
+    return f"{minutes}:{seconds:02d}"
 
 
 def draw_notice(text, screen_width, screen_height):
-    """A short message in a dark box near the bottom of the screen."""
-    font_size = 20
-    padding = 10
-    width = measure_text(text, font_size) + padding * 2
-    x = (screen_width - width) / 2
-    y = screen_height - 60
-    draw_rectangle(int(x), int(y), int(width), font_size + padding * 2, Color(0, 0, 0, 190))
-    draw_text(text, int(x + padding), int(y + padding), font_size, RAYWHITE)
+    """A short message in a dark rounded box near the bottom of the screen."""
+    font_size = 22
+    padding_x, padding_y = 22, 10
+    width = measure_text(text, font_size) + padding_x * 2
+    box = Rectangle((screen_width - width) / 2, screen_height - 74, width, font_size + padding_y * 2 + 4)
+    draw_rectangle_rounded(box, 1.0, 12, Color(25, 35, 60, 215))
+    draw_text(text, box.x + padding_x, box.y + padding_y, font_size, RAYWHITE)
 
 
-def draw_stats_lines(lines, screen_height):
-    """The F3 stats overlay: lines of small white text in a dark box at the
-    bottom-left corner (out of the way of the HUD along the top)."""
-    font_size = 18
-    line_gap = 4
-    padding = 8
-    width = max(measure_text(line, font_size) for line in lines) + padding * 2
-    height = len(lines) * (font_size + line_gap) - line_gap + padding * 2
-    y = screen_height - height - 10
-    draw_rectangle(10, int(y), int(width), int(height), Color(0, 0, 0, 200))
-    for i, line in enumerate(lines):
-        draw_text(line, 10 + padding, int(y + padding + i * (font_size + line_gap)), font_size, RAYWHITE)
+# Spawner cannons (core/level.py spawner_cannon): dark iron on a wooden base,
+# with the enemy's head on the side so players can tell what comes out.
+CANNON_COLOR = Color(60, 66, 82, 255)
+CANNON_HIGHLIGHT_COLOR = Color(98, 106, 128, 255)
+CANNON_OUTLINE_COLOR = Color(25, 28, 38, 255)
+CANNON_BASE_COLOR = Color(140, 92, 56, 255)
+CANNON_RIM_COLOR = Color(200, 170, 80, 255)
+CANNON_BADGE_COLOR = Color(240, 228, 195, 255)  # the light circle the head is on
+CANNON_HEAD_FRACTION = 0.5  # the top of the goblin's picture shown as its head
 
 
-def draw_disconnected_overlay(reason, screen_width, screen_height):
-    """Dim the screen and explain that the connection to the server is gone."""
-    draw_rectangle(0, 0, screen_width, screen_height, Color(0, 0, 0, 170))
-    draw_text_centered(reason, screen_width / 2, screen_height / 2 - 30, 30, RAYWHITE)
-    draw_text_centered("Press ENTER to go back to the title screen.",
-                       screen_width / 2, screen_height / 2 + 15, 20, LIGHTGRAY)
+def draw_cannon(cannon, enemy_texture=None):
+    """An enemy spawner's cannon filling its box (cannon from
+    core/level.py spawner_cannon): a body on a wooden base, a barrel sticking
+    out the way its walkers go, and the enemy's head painted on the body
+    (enemy_texture is its picture; None = no head)."""
+    x, y, width, height = cannon["x"], cannon["y"], cannon["width"], cannon["height"]
+    direction = cannon["direction"]
+    base_height = height * 0.25
+    body = Rectangle(x, y, width, height - base_height)
+    # The barrel: from the body's middle out past its front side.
+    barrel_height = body.height * 0.62
+    barrel_y = y + (body.height - barrel_height) / 2
+    barrel_length = width / 2 + CANNON_BARREL
+    barrel_x = x + width / 2 if direction > 0 else x + width / 2 - barrel_length
+    barrel = Rectangle(barrel_x, barrel_y, barrel_length, barrel_height)
+    draw_rectangle_rounded(barrel, 0.4, 6, CANNON_OUTLINE_COLOR)
+    draw_rectangle_rounded(Rectangle(barrel.x + 2, barrel.y + 2, barrel.width - 4, barrel.height - 4),
+                           0.4, 6, CANNON_COLOR)
+    mouth_x = barrel_x + barrel_length - 5 if direction > 0 else barrel_x
+    draw_rectangle_rec(Rectangle(mouth_x, barrel_y, 5, barrel_height), CANNON_RIM_COLOR)
+    # The body and its wooden base.
+    draw_rectangle_rounded(body, 0.3, 6, CANNON_OUTLINE_COLOR)
+    draw_rectangle_rounded(Rectangle(x + 2, y + 2, width - 4, body.height - 4), 0.3, 6, CANNON_COLOR)
+    draw_rectangle_rec(Rectangle(x + 5, y + 4, width - 10, 4), CANNON_HIGHLIGHT_COLOR)
+    base = Rectangle(x - 2, y + height - base_height, width + 4, base_height)
+    draw_rectangle_rec(base, CANNON_BASE_COLOR)
+    draw_rectangle_lines_ex(base, 2, CANNON_OUTLINE_COLOR)
+    # The enemy's head on a round light badge on the body, facing the way
+    # the cannon shoots.
+    badge_center = Vector2(x + width / 2, y + body.height / 2)
+    badge_radius = body.height * 0.4
+    draw_circle_v(badge_center, badge_radius + 2, CANNON_OUTLINE_COLOR)
+    draw_circle_v(badge_center, badge_radius, CANNON_BADGE_COLOR)
+    if enemy_texture is not None:
+        source_height = enemy_texture.height * CANNON_HEAD_FRACTION
+        head_height = badge_radius * 1.5
+        head_width = enemy_texture.width * head_height / source_height
+        source = Rectangle(0, 0, enemy_texture.width * (1 if direction > 0 else -1), source_height)
+        destination = Rectangle(badge_center.x - head_width / 2, badge_center.y - head_height / 2,
+                                head_width, head_height)
+        draw_texture_pro(enemy_texture, source, destination, Vector2(0, 0), 0.0, WHITE)

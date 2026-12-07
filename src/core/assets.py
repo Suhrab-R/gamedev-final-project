@@ -6,8 +6,8 @@ time it's drawn or played. Textures need the window (OpenGL) and sounds the
 audio device opened first, so Game.run() creates this right after opening
 both, and unload() frees them all before they close.
 
-Sprite files (one set of frames per character per team, one picture per enemy kind):
-    assets/sprites/characters/<character id>/<character id>_<team>_<frame>.png
+Sprite files (one set of frames per character per color, one picture per enemy kind):
+    assets/sprites/characters/<character id>/<character id>_<color>_<frame>.png
         e.g. characters/knight/knight_blue_idle.png, ninja/ninja_red_run2.png
         (the frames are listed in SINGLE_FRAMES and CYCLES below)
     assets/sprites/enemies/<enemy name>/<enemy name>_idle.png
@@ -22,8 +22,7 @@ from pathlib import Path
 
 from pyray import *
 
-from core.level import ENEMY_KINDS
-from entities.player import TEAMS
+from entities.player import COLORS
 
 # src/core/assets.py -> parents[2] is the repository root.
 ASSETS_DIR = Path(__file__).resolve().parents[2] / "assets"
@@ -31,16 +30,18 @@ SPRITES_DIR = ASSETS_DIR / "sprites"
 
 # The frames a character can have (see ui/animation.py for when each shows).
 # Single pictures:
-SINGLE_FRAMES = ("idle", "carry", "jump", "fall", "throw", "ball")
+SINGLE_FRAMES = ("idle", "carry", "jump", "fall", "throw")
 # Looping cycles, numbered from 1: run1.png, run2.png, ... as many as there
 # are files (so a longer cycle needs no code change, just more pictures).
 CYCLES = ("run", "carry_walk")
 MAX_CYCLE_FRAMES = 16
 
-# Enemy kind (as level files name it) -> the name of its picture.
+# Enemy kind (core/level.py) -> the name of its picture. Walkers look like
+# regular goblins.
 ENEMY_SPRITES = {
     "regular": "goblin",
     "chaser": "goblin_chaser",
+    "walker": "goblin",
 }
 
 # Sound name (used in code) -> file in assets/. Empty for now: the game
@@ -52,15 +53,15 @@ SOUND_FILES = {}
 class Assets:
     def __init__(self, characters):
         """characters: the list from data/characters.json (each has an "id")."""
-        # (character id, team) -> {name -> Texture for a single frame, or
+        # (character id, color) -> {name -> Texture for a single frame, or
         # name -> [Texture, ...] for a cycle}. A character without an idle
         # picture is left out and drawn as a plain rectangle.
         self.character_frames = {}
         for character in characters:
             character_id = character["id"]
             folder = SPRITES_DIR / "characters" / character_id
-            for team in TEAMS:
-                prefix = folder / f"{character_id}_{team}"
+            for color in COLORS:
+                prefix = folder / f"{character_id}_{color}"
                 idle = self._load_texture(Path(f"{prefix}_idle.png"))
                 if idle is None:
                     continue
@@ -83,15 +84,17 @@ class Assets:
                             cycle.append(texture)
                     if cycle:
                         frames[name] = cycle
-                self.character_frames[(character_id, team)] = frames
+                self.character_frames[(character_id, color)] = frames
 
-        # Enemy kind ("regular" / "chaser") -> Texture.
+        # Enemy kind ("regular" / "chaser" / "walker") -> Texture. Kinds that
+        # share a picture share one loaded Texture.
         self.enemy_textures = {}
-        for kind in ENEMY_KINDS:
-            name = ENEMY_SPRITES[kind]
-            texture = self._load_texture(SPRITES_DIR / "enemies" / name / f"{name}_idle.png")
-            if texture is not None:
-                self.enemy_textures[kind] = texture
+        loaded = {}  # picture name -> Texture
+        for kind, name in ENEMY_SPRITES.items():
+            if name not in loaded:
+                loaded[name] = self._load_texture(SPRITES_DIR / "enemies" / name / f"{name}_idle.png")
+            if loaded[name] is not None:
+                self.enemy_textures[kind] = loaded[name]
 
         # The red "!" drawn over a chaser while it chases someone.
         self.chase_alert = self._load_texture(SPRITES_DIR / "effects" / "exclamation.png")
@@ -120,10 +123,10 @@ class Assets:
         set_texture_filter(texture, TextureFilter.TEXTURE_FILTER_POINT)
         return texture
 
-    def character_frames_for(self, character_id, team):
-        """{frame name -> Texture} for this character in this team's colors
+    def character_frames_for(self, character_id, color):
+        """{frame name -> Texture} for this character in this color
         (always has "idle"), or None if it has no pictures."""
-        return self.character_frames.get((character_id, team))
+        return self.character_frames.get((character_id, color))
 
     def enemy_texture(self, kind):
         """The picture for this kind of enemy, or None."""
@@ -137,7 +140,7 @@ class Assets:
 
     def unload(self):
         """Free every picture and sound. Call once, before closing the window and audio."""
-        textures = list(self.enemy_textures.values())
+        textures = list({id(t): t for t in self.enemy_textures.values()}.values())  # each shared one once
         for frames in self.character_frames.values():
             for value in frames.values():
                 textures.extend(value if isinstance(value, list) else [value])

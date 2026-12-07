@@ -1,6 +1,6 @@
 """Loads the JSON data files in data/.
 
-Both the server and the client call these once at startup, so tuning values
+The game calls these once at startup, so tuning values
 can be changed by editing the files instead of the code. settings.json can
 also be re-read while the game runs (F5, see reload_settings).
 """
@@ -19,7 +19,7 @@ def load_json(file_name):
 
 
 def load_settings():
-    """Network, world, player and spawn tuning values."""
+    """World, player, enemy, physics and display tuning values."""
     return load_json("settings.json")
 
 

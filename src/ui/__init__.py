@@ -1,1 +1,1 @@
-"""Drawing helpers shared by the client's game states."""
+"""Drawing helpers shared by the game's states."""
