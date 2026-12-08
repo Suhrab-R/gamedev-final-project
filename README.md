@@ -1,3 +1,5 @@
+## Demo video: https://youtu.be/2yTlcS5ackw
+
 # Sky High
 
 A single-player 2D platformer about one long climb into the sky. Jump your way up floating platforms to the flag at the top, stomp goblins, and use weights and pressure plates to solve puzzles. There are no checkpoints, so a missed jump can drop you a long way back down. A timer tracks how long your climb takes.
