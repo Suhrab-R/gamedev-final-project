@@ -1,6 +1,6 @@
 # Sky High
 
-A single-player 2D platformer about one long climb into the sky. Jump your way up a tower of floating platforms to the flag at the top, stomp goblins, and carry and throw green balls to solve puzzles. There are no checkpoints, so a missed jump can drop you a long way back down. A timer tracks how long your climb takes.
+A single-player 2D platformer about one long climb into the sky. Jump your way up floating platforms to the flag at the top, stomp goblins, and use weights and pressure plates to solve puzzles. There are no checkpoints, so a missed jump can drop you a long way back down. A timer tracks how long your climb takes.
 
 Made in Python with [raylib](https://www.raylib.com/) for CSCI 4160U (Game Development).
 
@@ -63,13 +63,13 @@ The game opens in a window sized to your screen. Press **F11** for fullscreen. T
 |---|---|
 | A / D | Move left / right |
 | SHIFT (hold) | Run |
-| SPACE | Jump (hold it to jump higher) |
-| Land on a goblin | Stomp it (hold SPACE as you land for a big bounce) |
-| L (hold) | Pick up a green ball and carry it |
-| Let go of L | Throw it forward |
-| W + let go of L | Throw it straight up |
-| W + A or D + let go of L | Throw it diagonally up |
-| S + let go of L | Set it down |
+| SPACE | Jump (hold to jump higher) |
+| Land on a goblin | Stomp it (hold SPACE as you land for a jump boost) |
+| L (hold) | Pick up and carry items |
+| Release L | Throw it forward |
+| W + Release L | Throw it straight up |
+| W + A or D + Release L | Throw it diagonally up |
+| S + Release L | Set it down |
 | R | Restart the climb from the bottom |
 | ESC | Pause menu: continue, settings, how to play, or quit to the title screen |
 | F11 | Fullscreen on / off |
@@ -82,7 +82,7 @@ The game opens in a window sized to your screen. Press **F11** for fullscreen. T
 | ENTER (or SPACE on character select) | Choose |
 | ESC | Go back (quits from the title screen) |
 
-The game also teaches itself. After you pick a character, a how-to-play screen shows the controls with pictures, and you can open it again from the pause menu.
+After you pick a character, a how-to-play screen shows the controls with pictures, and you can open it again from the pause menu.
 
 ## Settings and saved data
 
@@ -100,7 +100,7 @@ src/        the game's code (main.py starts it)
   ui/         drawing: sky, platforms, menus, HUD, text, animation
 assets/     sprites, sounds, music and fonts
 data/       settings.json, characters.json, level1.json
-docs/       design document (gdd.md), architecture diagram (architecture.md), postmortem
+docs/       design document (gdd.md), architecture diagram (architecture.md), postmortem (postmortem.md)
 store/      store page (store.md), trailer and screenshots
 ```
 
