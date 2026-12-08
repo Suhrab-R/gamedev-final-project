@@ -62,7 +62,7 @@ and clears them after every step. Things off screen make no sound.
 """
 
 from core.level import (
-    RETRACT_DOWN, all_platforms, flag_rect, platforms_at, platforms_in_view, rects_overlap, scroller_platform_range,
+    RETRACT_DOWN, all_platforms, flag_now, platforms_at, platforms_in_view, rects_overlap, scroller_platform_range,
     walker_spawn_x, wall_travel,
 )
 from entities.carry import drop_held, update_carrying
@@ -667,11 +667,12 @@ class World:
 
     def _player_at_flag(self):
         """True if the player is touching the flag (False if there's no flag)."""
-        flag = self.level["flag"]
-        if flag is None or self.player.flying:
+        # Where it is now: in the scroller section it slides in with the course.
+        flag_area = flag_now(self.level, self.settings, self.scroll_x)
+        if flag_area is None or self.player.flying:
             return False
         width, height = hitbox_size(self.settings)
-        return rects_overlap(self.player.x, self.player.y, width, height, *flag_rect(flag, self.settings))
+        return rects_overlap(self.player.x, self.player.y, width, height, *flag_area)
 
 
 def _set_ground_speed(body, world_vx):

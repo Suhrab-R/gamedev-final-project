@@ -22,7 +22,9 @@ follows up and down. It has:
                -1 = left). Walkers never turn: they walk off platform edges
                and fall, and are gone once they drop out of the bottom of the
                view or walk into a wall (core/world.py).
-    flag       {"x", "y"} or null   top-left corner; touching it wins the game
+    flag       {"x", "y"} or null   top-left corner; touching it wins the game.
+               If it stands in the scroller section, x is along the
+               section's course and it slides in with it (see flag_now).
     decorations [{"x", "y", "width", "height"}]   see-through rectangles that
                don't collide with anything, for drawing arrows and other
                hints out of blocks
@@ -460,8 +462,35 @@ def platforms_in_view(platforms, view_top, view_width, view_height):
     return result
 
 
+def flag_in_scroller(flag, level, settings):
+    """True if the flag stands in the scroller section's band (its foot
+    between the top of the band and the bottom of the section's floor).
+    Its x is then measured along the section's course, like the obstacles',
+    so it slides in with them instead of hanging still on the screen."""
+    scroller = level["scroller"]
+    if flag is None or scroller is None:
+        return False
+    _, y, _, height = flag_rect(flag, settings)
+    foot = y + height
+    floor_bottom = scroller["floor_y"] + settings["world"]["ground_height"]
+    return scroller["floor_y"] - scroller["height"] <= foot <= floor_bottom
+
+
+def flag_now(level, settings, scroll_x):
+    """The flag's (x, y, width, height) where it is now: slid left by
+    scroll_x if it stands in the scroller section. None without a flag."""
+    flag = level["flag"]
+    if flag is None:
+        return None
+    x, y, width, height = flag_rect(flag, settings)
+    if flag_in_scroller(flag, level, settings):
+        x -= scroll_x
+    return x, y, width, height
+
+
 def flag_rect(flag, settings):
-    """The flag's (x, y, width, height) in pixels."""
+    """The flag's (x, y, width, height) in pixels, as stored in the level
+    (along the course if it's in the scroller section: see flag_now)."""
     block = settings["world"]["block_size"]
     return flag["x"], flag["y"], FLAG_WIDTH_BLOCKS * block, FLAG_HEIGHT_BLOCKS * block
 

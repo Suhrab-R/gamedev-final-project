@@ -23,7 +23,7 @@ tool for building the level.
 
 from pyray import *
 
-from core.level import flag_rect, in_view, load_level, scroller_decorations
+from core.level import flag_now, flag_rect, in_view, load_level, scroller_decorations
 from core.state_machine import GameState
 from core.world import World
 from editor.level_editor import LevelEditor
@@ -216,7 +216,7 @@ class PlayingState(GameState):
         begin_mode_2d(camera)
         self.editor.render_background()
         level = world.level
-        flag_area = flag_rect(level["flag"], game.settings) if level["flag"] is not None else None
+        flag_area = flag_now(level, game.settings, world.scroll_x)  # slides with the scroller's course
 
         def on_screen(box):
             """Only draw what's in view, not the whole level."""

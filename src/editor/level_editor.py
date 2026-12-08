@@ -69,7 +69,8 @@ from pyray import *
 
 from core.level import (
     CHASER, ITEM_KINDS, REGULAR, RETRACT_DOWN, RETRACT_LEFT, RETRACT_RIGHT, SCROLLER_DEFAULTS, WALL_RETRACTS,
-    clean_level, flag_rect, level_path, load_level, save_level, wall_length, wall_now, wall_travel,
+    clean_level, flag_in_scroller, flag_now, flag_rect, level_path, load_level, save_level, wall_length, wall_now,
+    wall_travel,
 )
 from entities.item import item_size
 from entities.player import hitbox_size
@@ -614,8 +615,16 @@ class LevelEditor:
         level = self._copy_level()
         _, _, width, height = flag_rect({"x": 0, "y": 0}, self.game.settings)
         # The mouse is where the bottom middle of the pole goes.
-        level["flag"] = {"x": self._snap(mouse_x - width / 2), "y": self._snap(mouse_y) - height}
+        level["flag"] = self._flag_from_screen(level, self._snap(mouse_x - width / 2), self._snap(mouse_y) - height)
         self._apply(level, "Moved the flag")
+
+    def _flag_from_screen(self, level, x, y):
+        """The flag to store for one drawn with its top-left at screen (x, y):
+        in the scroller section its x is along the course (core/level.py flag_now)."""
+        flag = {"x": x, "y": y}
+        if flag_in_scroller(flag, level, self.game.settings):
+            flag["x"] += self.world.scroll_x
+        return flag
 
     def _feet_y_for_place_me(self, mouse_x, mouse_y):
         """Where "place me" puts the feet: on top of whatever platform is under
@@ -703,6 +712,10 @@ class LevelEditor:
     def _start_move(self, x, y):
         """Grab whatever is under the mouse (an enemy first, then an item, the
         flag, a decoration, a wall, a platform)."""
+        if self._flag_at(x, y):
+            flag_x, flag_y, _, _ = flag_now(self.level, self.game.settings, self.world.scroll_x)
+            self.moving = ("flag", None, x - flag_x, y - flag_y, 0.0)
+            return
         if self._in_band(y):
             shift = self.world.scroll_x
             scroller = self.level["scroller"]
@@ -728,9 +741,6 @@ class LevelEditor:
             self.moving = ("item", item, 0, 0, 0.0)
             return
         level = self.level
-        if self._flag_at(x, y):
-            self.moving = ("flag", None, x - level["flag"]["x"], y - level["flag"]["y"], 0.0)
-            return
         decoration = self._decoration_picked(x, y)
         if decoration is not None:
             data = level["decorations"][decoration]
@@ -760,7 +770,7 @@ class LevelEditor:
         elif what == "scroller decoration":
             level["scroller"]["decorations"][index].update(x=x, y=y)
         elif what == "flag":
-            level["flag"] = {"x": x, "y": y}
+            level["flag"] = self._flag_from_screen(level, x, y)
         elif what == "item":
             level["items"][index].update(x=x, y=y)
         elif what == "spawner":
@@ -961,8 +971,9 @@ class LevelEditor:
         return None
 
     def _flag_at(self, x, y):
-        flag = self.level["flag"]
-        return flag is not None and _inside(x, y, *flag_rect(flag, self.game.settings))
+        """True if screen (x, y) is on the flag, where it is now."""
+        flag_area = flag_now(self.level, self.game.settings, self.world.scroll_x)
+        return flag_area is not None and _inside(x, y, *flag_area)
 
     def _decoration_picked(self, x, y):
         """The decoration a click at (x, y) means, or None. If a platform is
